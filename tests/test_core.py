@@ -1,0 +1,352 @@
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from kopatch import textutil as tu  # noqa: E402
+from kopatch.backends.base import Backend  # noqa: E402
+from kopatch.cache import TranslationCache  # noqa: E402
+from kopatch.engines import detect_engine  # noqa: E402
+from kopatch.engines.unity import parse_xunity_file, update_ini, _escape_xunity  # noqa: E402
+from kopatch.glossary import Glossary  # noqa: E402
+from kopatch.steam import parse_vdf  # noqa: E402
+from kopatch.translator import Entry, Translator  # noqa: E402
+
+FAKE = {
+    "Hello there, traveler.": "안녕하세요, 여행자님.",
+    "Aria": "아리아",
+    "Harold": "해럴드",
+    "Potion": "포션",
+    "Restores 50 HP.": "HP를 50 회복한다.",
+    "Yes": "예", "No": "아니요",
+}
+
+
+class FakeBackend(Backend):
+    """사전 + 규칙 기반 가짜 번역기: 토큰은 보존하고 나머지는 '번역'."""
+    name = "fake"
+    batch_size = 5
+
+    def __init__(self, drop_tokens=False):
+        self.calls = 0
+        self.drop_tokens = drop_tokens
+
+    def translate_batch(self, items, ctx):
+        self.calls += 1
+        out = []
+        for it in items:
+            if it.text in FAKE:
+                out.append(FAKE[it.text])
+                continue
+            toks = re.findall(r"⟦G?\d+⟧", it.text)
+            if self.drop_tokens:
+                toks = toks[:-1]
+            body = re.sub(r"⟦G?\d+⟧", "", it.text)
+            words = len(body.split())
+            out.append(" ".join(toks) + "를 " + " ".join(["가나다라"] * max(1, words)))
+        return out
+
+
+class TextUtilTest(unittest.TestCase):
+    def test_protect_restore(self):
+        m = tu.protect(r"\C[2]Harold\C[0] gave you \I[64]!", tu.PATTERNS_RPGMAKER)
+        self.assertEqual(len(m.tokens), 3)
+        self.assertNotIn("\\C", m.text)
+        self.assertEqual(tu.restore(m.text, m), r"\C[2]Harold\C[0] gave you \I[64]!")
+
+    def test_restore_mismatch(self):
+        m = tu.protect(r"Hi \N[1]!", tu.PATTERNS_RPGMAKER)
+        with self.assertRaises(tu.TokenMismatch):
+            tu.restore("안녕!", m)
+
+    def test_glossary_josa(self):
+        m = tu.protect("Talk to Ember Knight now", [], {"Ember Knight": "잿불 기사"})
+        # 번역기가 받침을 무시하고 '를'을 붙였다고 가정
+        self.assertEqual(tu.restore(m.text.replace("Talk to ", "").replace(" now", "") + "를 만나라", m),
+                         "잿불 기사를 만나라")
+        m2 = tu.protect("Meet Aria", [], {"Aria": "아린"})
+        self.assertEqual(tu.restore("⟦G0⟧를 만나라", m2), "아린을 만나라")
+
+    def test_bracket_josa(self):
+        self.assertEqual(tu.fix_josa_brackets("검은(는) 날카롭다. 방패을(를)"), "검은 날카롭다. 방패를")
+        self.assertEqual(tu.fix_josa_brackets("서울(으)로 간다"), "서울로 간다")
+        self.assertEqual(tu.fix_josa_brackets("집(으)로"), "집으로")
+
+    def test_josa_after_codes(self):
+        names = {"1": "해럴드", "2": "아리아"}
+        f = lambda c: names.get(re.search(r"\d+", c).group(0))  # noqa: E731
+        self.assertEqual(tu.fix_josa_after_codes(r"\N[1]는 웃었다.", r"\\N\[\d+\]", f), r"\N[1]는 웃었다.")
+        self.assertEqual(tu.fix_josa_after_codes(r"\N[1]은(는) 웃었다.", r"\\N\[\d+\]", f), r"\N[1]는 웃었다.")
+        self.assertEqual(tu.fix_josa_after_codes(r"\N[2]을 봤다", r"\\N\[\d+\]", f), r"\N[2]를 봤다")
+
+    def test_wrap(self):
+        lines = tu.wrap("가나다 라마바 사아자 차카타 파하", 14)
+        self.assertTrue(all(tu.display_units(l) <= 14 for l in lines))
+        self.assertEqual(" ".join(lines), "가나다 라마바 사아자 차카타 파하")
+        code = re.compile(r"\\C\[\d+\]")
+        lines = tu.wrap(r"\C[2]가나다\C[0] 라마바", 6, code, lambda c: 0)
+        self.assertEqual(lines, [r"\C[2]가나다\C[0]", "라마바"])
+
+
+class TranslatorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cache = TranslationCache(self.tmp / "c.sqlite")
+
+    def tearDown(self):
+        self.cache.close()
+        shutil.rmtree(self.tmp)
+
+    def test_cache_and_dedupe(self):
+        be = FakeBackend()
+        tr = Translator(be, self.cache, Glossary(), patterns=tu.PATTERNS_RPGMAKER)
+        es = [Entry("a", "Hello there, traveler."), Entry("b", "Hello there, traveler."), Entry("c", "123")]
+        res = tr.translate(es)
+        self.assertEqual(res["a"], "안녕하세요, 여행자님.")
+        self.assertEqual(res["b"], res["a"])
+        self.assertNotIn("c", res)
+        calls = be.calls
+        tr.translate(es)
+        self.assertEqual(be.calls, calls)  # 캐시 히트
+
+    def test_token_fallback(self):
+        be = FakeBackend(drop_tokens=True)
+        tr = Translator(be, self.cache, Glossary(), patterns=tu.PATTERNS_RPGMAKER)
+        res = tr.translate([Entry("a", r"Take \C[2]this\C[0] sword")])
+        # 토큰이 빠지면 조각 번역으로 코드 100% 보존
+        self.assertIn(r"\C[2]", res["a"])
+        self.assertIn(r"\C[0]", res["a"])
+
+    def test_manual_not_overwritten(self):
+        self.cache.put("Yes", "네", "choice", manual=True)
+        self.cache.put("Yes", "예", "choice", "fake")
+        self.assertEqual(self.cache.get("Yes", "choice"), "네")
+        csvp = self.tmp / "out.csv"
+        self.assertEqual(self.cache.export_csv(csvp), 1)
+
+
+def make_mv_game(root: Path) -> Path:
+    www = root / "www"
+    (www / "js").mkdir(parents=True)
+    (www / "js" / "rpg_core.js").write_text("//")
+    (www / "js" / "plugins.js").write_text("var $plugins =\n[\n];\n")
+    (www / "fonts").mkdir()
+    (www / "fonts" / "gamefont.css").write_text('@font-face { font-family: GameFont; src: url("mplus-1m-regular.ttf"); }\n')
+    d = www / "data"
+    d.mkdir()
+    system = {"gameTitle": "Ember Tale", "currencyUnit": "G", "elements": ["", "Fire"], "skillTypes": ["", "Magic"],
+              "weaponTypes": [""], "armorTypes": [""], "equipTypes": ["", "Weapon"],
+              "terms": {"basic": ["Level"], "commands": ["Fight", None], "params": ["Max HP"],
+                        "messages": {"alwaysDash": "Always Dash", "obtainGold": "%1\\G found!"}}}
+    (d / "System.json").write_text(json.dumps(system))
+    (d / "Actors.json").write_text(json.dumps([None, {"id": 1, "name": "Harold", "nickname": "", "profile": ""},
+                                                {"id": 2, "name": "Aria", "nickname": "", "profile": ""}]))
+    (d / "Items.json").write_text(json.dumps([None, {"id": 1, "name": "Potion", "description": "Restores 50 HP."}]))
+    long_line = "This is a fairly long line of dialogue in English text"
+    lst = [{"code": 101, "indent": 0, "parameters": ["", 0, 0, 2]}]
+    lst += [{"code": 401, "indent": 0, "parameters": [long_line]} for _ in range(3)]
+    lst += [{"code": 101, "indent": 0, "parameters": ["", 0, 0, 2]},
+            {"code": 401, "indent": 0, "parameters": [r"\N[1] meets \N[2]. Take \C[2]this\C[0] now"]},
+            {"code": 102, "indent": 0, "parameters": [["Yes", "No"], 1]},
+            {"code": 402, "indent": 0, "parameters": [0, "Yes"]},
+            {"code": 0, "indent": 1, "parameters": []},
+            {"code": 402, "indent": 0, "parameters": [1, "No"]},
+            {"code": 0, "indent": 1, "parameters": []},
+            {"code": 404, "indent": 0, "parameters": []},
+            {"code": 101, "indent": 0, "parameters": ["", 0, 0, 2]},
+            {"code": 401, "indent": 0, "parameters": ["..."]},
+            {"code": 0, "indent": 0, "parameters": []}]
+    for _ in range(3):
+        lst[0:0] = [{"code": 101, "indent": 0, "parameters": ["", 0, 0, 2]},
+                    {"code": 401, "indent": 0, "parameters": [long_line]}]
+    mp = {"displayName": "Old Town", "events": [None, {"id": 1, "pages": [{"list": lst}]}]}
+    (d / "Map001.json").write_text(json.dumps(mp))
+    return root
+
+
+class RPGMakerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.game = make_mv_game(self.tmp / "Game")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_full_cycle(self):
+        h = detect_engine(self.game)
+        self.assertEqual(h.name, "rpgmaker")
+        self.assertFalse(h.is_mz)
+        entries = h.extract()
+        ids = {e.id: e for e in entries}
+        self.assertIn("Map001.json|displayName", ids)
+        self.assertIn("System.json|terms.messages.obtainGold", ids)
+        names = h.auto_glossary(entries)
+        self.assertTrue(any(e.text == "Harold" for e in names))
+
+        cache = TranslationCache(self.tmp / "c.sqlite")
+        g = Glossary()
+        tr = Translator(FakeBackend(), cache, g, patterns=h.patterns)
+        for e, ko in zip(names, [tr.translate([n]).get(n.id) for n in names]):
+            g.auto_terms[e.text] = ko
+        res = tr.translate(entries)
+        font = self.tmp / "ko.ttf"
+        font.write_bytes(b"\0" * 20000)
+        msg = h.apply(res, font)
+        self.assertIn("적용 완료", msg)
+
+        mp = json.loads((self.game / "www/data/Map001.json").read_text(encoding="utf-8"))
+        lst = mp["events"][1]["pages"][0]["list"]
+        texts = [c["parameters"][0] for c in lst if c["code"] == 401]
+        # 모든 401 줄이 대화창 폭 안에 들어가야 함
+        from kopatch.engines.rpgmaker import units
+        self.assertTrue(all(units(t) <= h._cap["plain"] for t in texts), (texts, h._cap))
+        self.assertTrue(any(r"\C[2]" in t for t in texts))
+        # 이름 코드 뒤 조사: Harold→해럴드(받침 없음) → '를'
+        self.assertTrue(any(r"\N[1]" in t for t in texts))
+        self.assertIn("...", texts)  # 번역 대상 아닌 줄은 유지
+        choice = next(c for c in lst if c["code"] == 102)
+        self.assertEqual(choice["parameters"][0], ["예", "아니요"])
+        self.assertEqual(mp["displayName"][:1] != "O", True)
+        css = (self.game / "www/fonts/gamefont.css").read_text(encoding="utf-8")
+        self.assertIn("unicode-range", css)
+        self.assertIn("mplus-1m-regular.ttf", css)  # 원본 폰트 유지
+
+        # 복구
+        n = h.restore()
+        self.assertGreater(n, 0)
+        mp2 = json.loads((self.game / "www/data/Map001.json").read_text())
+        self.assertEqual(mp2["displayName"], "Old Town")
+        self.assertFalse((self.game / "www/fonts/KoPatch-Korean.ttf").exists())
+        self.assertNotIn("unicode-range", (self.game / "www/fonts/gamefont.css").read_text())
+        cache.close()
+
+    def test_mz_font(self):
+        (self.game / "www/js/rmmz_core.js").write_text("//")
+        sysf = self.game / "www/data/System.json"
+        s = json.loads(sysf.read_text())
+        s["advanced"] = {"fallbackFonts": "Verdana, sans-serif", "mainFontFilename": "mplus-1m-regular.woff"}
+        sysf.write_text(json.dumps(s))
+        h = detect_engine(self.game)
+        self.assertTrue(h.is_mz)
+        font = self.tmp / "ko.ttf"
+        font.write_bytes(b"\0" * 20000)
+        h.apply({}, font)
+        s2 = json.loads(sysf.read_text(encoding="utf-8"))
+        self.assertTrue(s2["advanced"]["fallbackFonts"].startswith("kopatch-ko"))
+        self.assertEqual(s2["advanced"]["mainFontFilename"], "mplus-1m-regular.woff")
+        pj = (self.game / "www/js/plugins.js").read_text(encoding="utf-8")
+        self.assertIn("KoPatchFont", pj)
+        js = pj[pj.index("["):pj.rindex("]") + 1]
+        self.assertEqual(json.loads(js)[0]["name"], "KoPatchFont")
+
+
+class MiscTest(unittest.TestCase):
+    def test_vdf(self):
+        v = parse_vdf('"libraryfolders"\n{\n "0"\n {\n  "path"  "C:\\\\Steam"\n }\n}\n')
+        self.assertEqual(v["libraryfolders"]["0"]["path"], "C:\\Steam")
+
+    def test_xunity_roundtrip(self):
+        s = "a=b\nline"
+        line = f"{_escape_xunity(s)}={_escape_xunity('가=나')}"
+        self.assertEqual(parse_xunity_file(line), {s: "가=나"})
+
+    def test_update_ini(self):
+        out = update_ini("[Service]\nEndpoint=GoogleTranslate\n; c\n[General]\nLanguage=en\n",
+                         {"Service": {"Endpoint": "CustomTranslate"}, "Custom": {"Url": "http://x"}})
+        self.assertIn("Endpoint=CustomTranslate", out)
+        self.assertIn("; c", out)
+        self.assertIn("[Custom]\nUrl=http://x", out)
+
+    def test_glossary_file(self):
+        tmp = Path(tempfile.mkdtemp())
+        p = tmp / "g.txt"
+        Glossary.ensure_template(p)
+        p.write_text(p.read_text(encoding="utf-8") + "\n[용어]\nEmber Knight = 잿불 기사\n[말투]\nAria = 반말\n",
+                     encoding="utf-8")
+        g = Glossary.load(p)
+        self.assertEqual(g.terms["Ember Knight"], "잿불 기사")
+        self.assertEqual(g.tones["Aria"], "반말")
+        shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class UnityServerTest(unittest.TestCase):
+    def test_detect_and_server(self):
+        import struct
+        import urllib.parse
+        import urllib.request
+        from kopatch.server import TranslationServer
+        tmp = Path(tempfile.mkdtemp())
+        g = tmp / "MyGame"
+        (g / "MyGame_Data" / "Managed").mkdir(parents=True)
+        (g / "MyGame_Data" / "globalgamemanagers").write_bytes(b"\0" * 20 + b"2021.3.16f1\0" + b"\0" * 100)
+        pe = bytearray(512)
+        pe[0:2] = b"MZ"
+        pe[0x3C:0x40] = struct.pack("<I", 0x80)
+        pe[0x84:0x86] = struct.pack("<H", 0x8664)
+        (g / "MyGame.exe").write_bytes(bytes(pe))
+        h = detect_engine(g)
+        self.assertEqual(h.name, "unity")
+        self.assertEqual(h.unity_version, "2021.3.16f1")
+        self.assertTrue(h.x64)
+        self.assertFalse(h.il2cpp)
+        cfg = h.configure(port=18799)
+        self.assertIn("Endpoint=CustomTranslate", cfg.read_text())
+
+        cache = TranslationCache(tmp / "c.sqlite")
+        tr = Translator(FakeBackend(), cache, Glossary(), patterns=h.patterns)
+        srv = TranslationServer(tr, 18799, gather_ms=100)
+        srv.start()
+        try:
+            def ask(t):
+                q = urllib.parse.urlencode({"from": "en", "to": "ko", "text": t})
+                return urllib.request.urlopen(f"http://127.0.0.1:18799/translate?{q}", timeout=10).read().decode()
+            self.assertEqual(ask("Yes"), "예")
+            self.assertIn("<color=#ff0>", ask("Press <color=#ff0>Start</color> to begin"))
+        finally:
+            srv.stop()
+        h.apply({"Yes": "예", "a=b": "가"})
+        self.assertEqual(parse_xunity_file((h.tr_dir / "KoPatch.txt").read_text(encoding="utf-8")),
+                         {"Yes": "예", "a=b": "가"})
+        out = h.export_patch(tmp / "p.zip")
+        import zipfile
+        names = zipfile.ZipFile(out).namelist()
+        self.assertIn("BepInEx/Translation/ko/Text/KoPatch.txt", names)
+        self.assertFalse(any(n.endswith(".dll") for n in names))
+        cache.close()
+        shutil.rmtree(tmp)
+
+
+class LLMBackendTest(unittest.TestCase):
+    def test_prompt_and_parse(self):
+        from kopatch.backends import llm
+        from kopatch.backends.base import BatchContext, BatchItem
+        sent = {}
+
+        def fake_http(url, data=None, headers=None, **kw):
+            sent.update(url=url, data=data, headers=headers)
+            content = '```json\n{"1": "⟦0⟧아리아, 어서 와!", "2": "예"}\n```'
+            return json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+        orig = llm.http_request
+        llm.http_request = fake_http
+        try:
+            be = llm.LLMBackend("gemini", api_key="k")
+            out = be.translate_batch(
+                [BatchItem("⟦0⟧Welcome, Aria!", "dialogue", "Harold"), BatchItem("Yes", "choice")],
+                BatchContext(glossary={"Aria": "아리아"}, tones={"Harold": "반말"}, previous=["Hi."]))
+        finally:
+            llm.http_request = orig
+        self.assertEqual(out, ["⟦0⟧아리아, 어서 와!", "예"])
+        self.assertTrue(sent["url"].endswith("/chat/completions"))
+        self.assertEqual(sent["headers"]["Authorization"], "Bearer k")
+        user = sent["data"]["messages"][1]["content"]
+        for s in ("Aria → 아리아", "Harold: 반말", "Hi."):
+            self.assertIn(s, user)
