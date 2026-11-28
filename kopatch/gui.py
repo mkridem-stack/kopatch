@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from .backends import BACKEND_CHOICES
-from .engines import detect_engine
+from .engines import detect_engine, diagnose, find_games
 from .fonts import FONTS
 from .project import Project, Settings
 from .steam import installed_games
@@ -33,8 +33,13 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"KoPatch 한글패치 도우미 v{__version__}")
-        self.geometry("1080x700")
-        self.minsize(900, 600)
+        # 화면 배율(125%, 150% 등)에 맞춰 창 크기 조정
+        scale = max(1.0, self.winfo_fpixels("1i") / 96)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(int(1120 * scale), int(sw * 0.92)), min(int(720 * scale), int(sh * 0.88))
+        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        self.minsize(min(int(900 * scale), sw), min(int(580 * scale), sh))
+        self.scale = scale
         self.settings = Settings.load()
         self.project: Project | None = None
         self.server = None
@@ -70,20 +75,26 @@ class App(tk.Tk):
         pw.add(left, weight=3)
         hdr = ttk.Frame(left)
         hdr.pack(fill="x")
-        ttk.Label(hdr, text="내 스팀 게임", style="Title.TLabel").pack(side="left")
+        ttk.Label(hdr, text="내 게임", style="Title.TLabel").pack(side="left")
         ttk.Button(hdr, text="새로고침", command=self.refresh_games).pack(side="right")
-        ttk.Button(hdr, text="폴더 직접 선택…", command=self.pick_folder).pack(side="right", padx=4)
+        ttk.Button(hdr, text="게임 모음 폴더 검색…", command=self.scan_library).pack(side="right", padx=4)
+        ttk.Button(hdr, text="게임 폴더 추가…", command=self.pick_folder).pack(side="right")
         self.tree = ttk.Treeview(left, columns=("engine", "state"), show="tree headings", selectmode="browse")
         self.tree.heading("#0", text="게임")
         self.tree.heading("engine", text="엔진")
         self.tree.heading("state", text="상태")
-        self.tree.column("#0", width=230)
-        self.tree.column("engine", width=130)
-        self.tree.column("state", width=70, anchor="center")
+        sc = self.scale
+        self.tree.column("#0", width=int(220 * sc), minwidth=int(120 * sc))
+        self.tree.column("engine", width=int(140 * sc), minwidth=int(80 * sc))
+        self.tree.column("state", width=int(60 * sc), minwidth=int(50 * sc), anchor="center", stretch=False)
         self.tree.tag_configure("unsupported", foreground="#999")
         self.tree.tag_configure("patched", foreground="#0a7d32")
         self.tree.pack(fill="both", expand=True, pady=(8, 0))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Button-3>", self._tree_menu)
+        ttk.Label(left, text="스팀 게임은 자동으로 표시됩니다. 다른 곳에 설치된 게임은 '게임 폴더 추가'로 등록하세요.\n"
+                             "(우클릭: 폴더 열기 / 목록에서 제거)", style="Sub.TLabel", wraplength=int(420 * sc)
+                  ).pack(anchor="w", pady=(6, 0))
         self.paths: dict[str, Path] = {}
 
         # 오른쪽: 작업 패널
@@ -91,8 +102,9 @@ class App(tk.Tk):
         pw.add(right, weight=4)
         self.game_title = ttk.Label(right, text="왼쪽에서 게임을 선택하세요", style="Title.TLabel")
         self.game_title.pack(anchor="w")
-        self.game_info = ttk.Label(right, text="", style="Sub.TLabel", wraplength=560, justify="left")
-        self.game_info.pack(anchor="w", pady=(2, 8))
+        self.game_info = ttk.Label(right, text="", style="Sub.TLabel", wraplength=500, justify="left")
+        self.game_info.pack(anchor="w", fill="x", pady=(2, 8))
+        right.bind("<Configure>", lambda e: self.game_info.configure(wraplength=max(200, e.width - 30)))
 
         box = ttk.LabelFrame(right, text=" 번역 설정 ", padding=10)
         box.pack(fill="x")
@@ -178,13 +190,23 @@ class App(tk.Tk):
     def refresh_games(self):
         self.tree.delete(*self.tree.get_children())
         self.paths.clear()
-        self._log("스팀 라이브러리 검색 중…")
+        self._log("게임 목록을 불러오는 중…")
+        custom = list(self.settings.games)
 
         def work():
-            rows = []
+            rows, seen = [], set()
             for g in installed_games():
                 h = detect_engine(g.path)
-                rows.append((g.name, g.path, h))
+                rows.append((g.name, g.path, h, "steam"))
+                seen.add(str(g.path))
+            for d in custom:
+                p = Path(d)
+                if str(p) in seen:
+                    continue
+                if not p.exists():
+                    rows.append((p.name + " (폴더 없음)", p, None, "missing"))
+                    continue
+                rows.append((p.name, p, detect_engine(p), "custom"))
             self.events.put(("games", rows))
         threading.Thread(target=work, daemon=True).start()
 
@@ -200,12 +222,68 @@ class App(tk.Tk):
         self.paths[iid] = path
         return iid
 
+    def _remember(self, path: Path):
+        sp = str(path)
+        if sp not in self.settings.games:
+            self.settings.games.append(sp)
+            self.settings.save()
+
     def pick_folder(self):
-        d = filedialog.askdirectory(title="게임 설치 폴더 선택 (exe 파일이 있는 폴더)")
-        if d:
-            p = Path(d)
-            iid = self._add_game_row(p.name, p, detect_engine(p))
-            self.tree.selection_set(iid)
+        d = filedialog.askdirectory(title="게임 폴더 선택 (게임 실행 파일이 들어 있는 폴더)")
+        if not d:
+            return
+        p = Path(d)
+        h = detect_engine(p)
+        if h is not None:
+            p = h.game_dir  # 하위 폴더에서 찾은 경우 실제 게임 폴더로
+        for iid, existing in self.paths.items():
+            if existing == p:
+                self.tree.selection_set(iid)
+                return
+        self._remember(p)
+        iid = self._add_game_row(p.name, p, h)
+        self.tree.selection_set(iid)
+        self.tree.see(iid)
+
+    def scan_library(self):
+        d = filedialog.askdirectory(title="게임들이 모여 있는 폴더 선택 (예: D:\\Games)")
+        if not d:
+            return
+        self._log(f"'{d}' 안의 게임을 찾는 중…")
+
+        def work():
+            self.events.put(("scanned", find_games(Path(d))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tree_menu(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        path = self.paths[iid]
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label="폴더 열기", command=lambda: _open_file(path))
+        if str(path) in self.settings.games:
+            m.add_command(label="목록에서 제거", command=lambda: self._forget(iid))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _forget(self, iid):
+        sp = str(self.paths.pop(iid))
+        if sp in self.settings.games:
+            self.settings.games.remove(sp)
+            self.settings.save()
+        self.tree.delete(iid)
+
+    def copy_diagnosis(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        text = f"KoPatch v{__version__} 진단 정보\n" + diagnose(self.paths[sel[0]])
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self._log(text)
+        messagebox.showinfo("복사됨", "폴더 구성 정보를 클립보드에 복사했습니다.\n"
+                                     "개발자에게 붙여넣기(Ctrl+V)로 전달해 주세요.")
 
     def _on_select(self, _e=None):
         sel = self.tree.selection()
@@ -217,8 +295,10 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self.project = None
             self.game_title.configure(text=self.tree.item(sel[0], "text"))
-            self.game_info.configure(text=str(e))
-            self._set_actions([])
+            self.game_info.configure(text=f"{e}\n폴더: {path}\n\n"
+                                          "• 게임 실행 파일(.exe)이 들어 있는 폴더를 골랐는지 확인하세요.\n"
+                                          "• 맞다면 아직 모르는 엔진입니다. '진단 정보 복사'를 눌러 개발자에게 보내주세요.")
+            self._set_actions([("진단 정보 복사", self.copy_diagnosis, True)])
             return
         h = self.project.handler
         self.game_title.configure(text=self.tree.item(sel[0], "text"))
@@ -227,7 +307,7 @@ class App(tk.Tk):
             info += f"\n\n{h.note}"
         self.game_info.configure(text=info)
         if not h.supported:
-            self._set_actions([])
+            self._set_actions([("진단 정보 복사", self.copy_diagnosis, False)])
         elif h.mode == "runtime":
             self._set_actions([
                 ("① 번역 모드 설치", self.unity_install, True),
@@ -387,10 +467,22 @@ class App(tk.Tk):
             while True:
                 kind, data = self.events.get_nowait()
                 if kind == "games":
-                    for name, path, h in data:
+                    for name, path, h, _src in data:
                         self._add_game_row(name, path, h)
-                    self._log(f"게임 {len(data)}개 발견" if data else
-                              "스팀 게임을 찾지 못했습니다. '폴더 직접 선택'을 사용하세요.")
+                    steam = sum(1 for r in data if r[3] == "steam")
+                    self._log(f"게임 {len(data)}개 (스팀 {steam}개)" if data else
+                              "등록된 게임이 없습니다. '게임 폴더 추가' 또는 '게임 모음 폴더 검색'으로 등록하세요.")
+                elif kind == "scanned":
+                    added = 0
+                    known = set(self.paths.values())
+                    for h in data:
+                        if h.game_dir in known:
+                            continue
+                        self._remember(h.game_dir)
+                        self._add_game_row(h.game_dir.name, h.game_dir, h)
+                        added += 1
+                    self._log(f"게임 {len(data)}개 발견, {added}개 새로 추가" if data else
+                              "게임을 찾지 못했습니다. 게임 폴더를 하나씩 '게임 폴더 추가'로 등록해 보세요.")
                 elif kind == "progress":
                     stage, done, total = data
                     self.progress.configure(maximum=max(total, 1), value=done)
@@ -453,5 +545,11 @@ def _open_file(p: Path):
 
 
 def run_gui() -> int:
+    if sys.platform == "win32":
+        try:  # 고해상도 모니터에서 글자가 흐리거나 창이 잘리지 않도록
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            pass
     App().mainloop()
     return 0

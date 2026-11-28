@@ -350,3 +350,23 @@ class LLMBackendTest(unittest.TestCase):
         user = sent["data"]["messages"][1]["content"]
         for s in ("Aria → 아리아", "Harold: 반말", "Hi."):
             self.assertIn(s, user)
+
+
+class DetectTest(unittest.TestCase):
+    def test_nested_and_library(self):
+        from kopatch.engines import diagnose, find_games
+        tmp = Path(tempfile.mkdtemp())
+        # 압축 해제로 한 단계 더 들어간 경우: Games/MyRPG/MyRPG v1.2/www/...
+        make_mv_game(tmp / "Games" / "MyRPG" / "MyRPG v1.2")
+        (tmp / "Games" / "Novel" / "game").mkdir(parents=True)
+        (tmp / "Games" / "Novel" / "renpy").mkdir()
+        (tmp / "Games" / "Unknown").mkdir()
+        (tmp / "Games" / "Unknown" / "thing.exe").write_bytes(b"MZ")
+        h = detect_engine(tmp / "Games" / "MyRPG")
+        self.assertEqual(h.name, "rpgmaker")
+        self.assertEqual(h.game_dir.name, "MyRPG v1.2")
+        names = sorted(x.name for x in find_games(tmp / "Games"))
+        self.assertEqual(names, ["renpy", "rpgmaker"])
+        self.assertIsNone(detect_engine(tmp / "Games" / "Unknown"))
+        self.assertIn("thing.exe", diagnose(tmp / "Games" / "Unknown"))
+        shutil.rmtree(tmp)

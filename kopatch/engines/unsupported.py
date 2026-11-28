@@ -50,3 +50,39 @@ class RPGMakerOldHandler(EngineHandler):
     def detect(cls, game_dir: Path) -> bool:
         d = Path(game_dir)
         return any(d.glob("*.rgss*a")) or any(d.glob("*.rgssad"))
+
+
+class WolfRPGHandler(EngineHandler):
+    name = "wolfrpg"
+    label = "WOLF RPG Editor"
+    supported = False
+    note = "WOLF RPG 에디터 게임(.wolf)은 다음 버전에서 지원 예정입니다."
+
+    @classmethod
+    def detect(cls, game_dir: Path) -> bool:
+        d = Path(game_dir)
+        return any(d.glob("*.wolf")) or any(d.glob("Data/*.wolf")) or (d / "Data" / "BasicData").is_dir()
+
+
+class KirikiriHandler(EngineHandler):
+    name = "kirikiri"
+    label = "KiriKiri (吉里吉里)"
+    supported = False
+    note = "KiriKiri(.xp3) 비주얼 노벨은 다음 버전에서 지원 예정입니다."
+
+    @classmethod
+    def detect(cls, game_dir: Path) -> bool:
+        return (Path(game_dir) / "data.xp3").exists()
+
+
+class ElectronHandler(EngineHandler):
+    name = "electron"
+    label = "HTML5/Electron (TyranoScript, Construct 등)"
+    supported = False
+    note = "HTML5 기반 게임(app.asar / package.nw)은 다음 버전에서 지원 예정입니다."
+
+    @classmethod
+    def detect(cls, game_dir: Path) -> bool:
+        d = Path(game_dir)
+        return (d / "resources" / "app.asar").exists() or (d / "package.nw").exists() \
+            or (d / "resources" / "app" / "package.json").exists()

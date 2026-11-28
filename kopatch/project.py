@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -28,6 +28,7 @@ class Settings:
     src_lang: str = "en"
     font: str = "nanumgothic"
     port: int = 18765
+    games: list = field(default_factory=list)   # 직접 추가한 게임 폴더 (스팀 외)
 
     @classmethod
     def load(cls) -> "Settings":

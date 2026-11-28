@@ -15,7 +15,7 @@
 | **RPG Maker MV / MZ** | 데이터 파일을 직접 번역 (오프라인) | ✅ |
 | **Ren'Py** (비주얼 노벨) | 게임을 1회 실행해 대사 추출 → 번역 → 실행 중 교체 | ✅ (실제 게임 테스트 필요) |
 | **Unity** (Mono / IL2CPP) | BepInEx + XUnity.AutoTranslator 자동 설치, KoPatch 번역 서버 연동 | ✅ |
-| Unreal, Godot, GameMaker, RPG Maker VX Ace | 감지만 함 | 예정 |
+| Unreal, Godot, GameMaker, RPG Maker VX Ace, WOLF RPG, KiriKiri, HTML5 | 감지만 함 | 예정 |
 
 ## 번역 엔진 (모두 무료로 사용 가능)
 
@@ -30,7 +30,9 @@ AI 엔진(Gemini, Ollama)은 용어집, 말투, 문맥을 이해해서 번역하
 
 ## 사용법
 
-1. `KoPatch.exe`를 실행합니다. 설치된 스팀 게임 목록이 자동으로 표시됩니다.
+1. `KoPatch.exe`를 실행합니다. 스팀 게임은 자동으로 표시되고, 다른 곳에 있는 게임은
+   **[게임 폴더 추가]**나 **[게임 모음 폴더 검색]**(예: `D:\Games`)으로 등록합니다.
+   압축을 풀어 폴더가 한 단계 더 들어가 있어도 알아서 찾습니다.
 2. 게임을 고르고 번역 엔진을 선택합니다.
 3. 엔진에 따라 진행합니다.
    - **RPG Maker / Ren'Py**: **[한글패치 시작]**을 누르고 끝나면 게임을 실행합니다.
