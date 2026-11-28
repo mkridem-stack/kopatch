@@ -64,7 +64,7 @@ python -m kopatch restore "C:\...\steamapps\common\게임"
 외부 라이브러리 없이 파이썬 표준 라이브러리만 사용합니다.
 
 - 실행: `python -m kopatch` (Python 3.10 이상)
-- exe 만들기: 윈도우에서 `build_exe.bat`을 실행합니다. GitHub에 `v*` 태그를 올리면 Actions가 자동으로 빌드합니다.
+- exe 만들기: 윈도우에서 `build_exe.bat`을 실행합니다. GitHub에서 Release를 만들면 Actions가 자동으로 빌드해 첨부합니다.
 - 테스트:
 
 ```bash
