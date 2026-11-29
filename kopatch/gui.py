@@ -421,6 +421,7 @@ class App(tk.Tk):
                 p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
             tr = p.make_translator()
             self.server = TranslationServer(tr, p.settings.port, on_event=lambda k, m: self.events.put(("log", m)))
+            self.server.missed_path = p.work / "missed.json"
             self.server.start()
             self._log("이제 스팀에서 게임을 실행하세요. 게임하는 동안 이 창을 켜두세요.")
         except Exception as e:  # noqa: BLE001
@@ -445,6 +446,7 @@ class App(tk.Tk):
                 self.server = TranslationServer(tr, p.settings.port,
                                                 on_event=lambda k, m: self.events.put(("log", m)))
                 self.server.start()
+            self.server.missed_path = p.work / "missed.json"
             if font:
                 self.server.files["/kopatch/ko.ttf"] = (font.read_bytes(), "font/ttf")
             proc = p.handler.launch(p.cache.all(), p.settings.port, font,

@@ -216,6 +216,13 @@ class ElectronHandler(EngineHandler):
                 seen.setdefault(s.strip(), None)
                 if len(seen) >= MAX_STRINGS:
                     break
+        missed = self.work / "missed.json"   # 게임 중 화면에 나왔지만 번역 못 한 문장
+        if missed.exists():
+            try:
+                for s in json.loads(missed.read_text(encoding="utf-8")):
+                    seen.setdefault(s, None)
+            except ValueError:
+                pass
         if not seen:
             raise RuntimeError("게임 파일에서 번역할 문장을 찾지 못했습니다. "
                                "'실시간 번역 서버'를 켜고 게임을 실행하면 화면에 나오는 문장을 바로 번역합니다.")

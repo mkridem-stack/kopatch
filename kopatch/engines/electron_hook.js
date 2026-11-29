@@ -24,8 +24,20 @@
   // ───────────── 번역 조회 ─────────────
   function hasLatin(s) { return /[A-Za-z]{2,}/.test(s); }
 
-  function lookup(core) {
+  function variant(core) {
     var v = D[core];
+    if (v != null) return v;
+    if (core.length < 40) {
+      var low = core.toLowerCase(), cap = low.charAt(0).toUpperCase() + low.slice(1);
+      v = D[cap]; if (v != null) return v;
+      v = D[low]; if (v != null) return v;
+      if (core !== core.toUpperCase()) { v = D[core.toUpperCase()]; if (v != null) return v; }
+    }
+    return null;
+  }
+
+  function lookup(core) {
+    var v = variant(core);
     if (v != null) return v;
     if (/\d/.test(core)) {
       var nums = [];
@@ -54,32 +66,63 @@
   window.__kopatchTranslate = tr;
 
   // ───────────── 실시간 번역 서버 ─────────────
-  var asked = Object.create(null), queue = [], timer = null, fails = 0, sent = 0;
+  // 실패해도 포기하지 않고 간격을 늘려 재시도. 동시에 보내는 요청 수를 제한해 번역기 요청 제한을 피함.
+  var SERVER = "http://127.0.0.1:" + PORT;
+  var asked = Object.create(null);   // key → {tries, next}
+  var queue = [], inflight = 0, MAXFLIGHT = 4, timer = null, missed = Object.create(null), missedN = 0;
 
   function ask(key) {
-    if (!LIVE || fails > 3 || asked[key] || sent > 5000) return;
-    asked[key] = 1;
+    if (!LIVE) return;
+    var a = asked[key];
+    var now = Date.now();
+    if (a && (a.busy || a.tries >= 5 || now < a.next)) return;
+    if (!a) { a = asked[key] = { tries: 0, next: 0, busy: false }; noteMissed(key); }
+    a.busy = true;
     queue.push(key);
-    if (!timer) timer = setTimeout(flush, 120);
+    pump();
   }
 
-  function flush() {
-    timer = null;
-    var batch = queue.splice(0, 40);
-    batch.forEach(function (key) {
-      sent++;
-      fetch("http://127.0.0.1:" + PORT + "/translate?from=auto&to=ko&text=" + encodeURIComponent(key))
-        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-        .then(function (ko) {
-          fails = 0;
-          if (!ko || ko === key) return;
-          if (key.indexOf("⟨") >= 0) T[key] = ko; else { D[key] = ko; OUT.add(ko); }
-          rescanSoon();
-        })
-        .catch(function () { fails++; });
-    });
-    if (queue.length) timer = setTimeout(flush, 120);
+  function pump() {
+    while (inflight < MAXFLIGHT && queue.length) send(queue.shift());
+    if (queue.length && !timer) timer = setTimeout(function () { timer = null; pump(); }, 200);
   }
+
+  function retryLater(key) {
+    var a = asked[key];
+    a.busy = false;
+    a.tries++;
+    a.next = Date.now() + Math.min(60000, 3000 * Math.pow(2, a.tries));  // 6초, 12초, 24초 …
+  }
+
+  function send(key) {
+    inflight++;
+    fetch(SERVER + "/translate?from=auto&to=ko&text=" + encodeURIComponent(key))
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (ko) {
+        if (!ko || ko === key) { retryLater(key); return; }
+        asked[key].busy = false;
+        asked[key].tries = 99;
+        if (key.indexOf("\u27e8") >= 0) T[key] = ko; else { D[key] = ko; OUT.add(ko); }
+        rescanSoon();
+      })
+      .catch(function () { retryLater(key); })
+      .then(function () { inflight--; pump(); });
+  }
+
+  // 번역 못 한 문장을 KoPatch 에 알려 둠 → 다음 '번역 준비' 때 함께 번역
+  function noteMissed(key) {
+    if (missedN < 20000) { missed[key] = 1; missedN++; }
+  }
+  setInterval(function () {
+    var keys = Object.keys(missed);
+    if (!keys.length) return;
+    missed = Object.create(null);
+    fetch(SERVER + "/missed", { method: "POST", body: JSON.stringify(keys) }).catch(function () {});
+  }, 5000);
+
+  // 연결 확인 (KoPatch 로그에 표시됨)
+  fetch(SERVER + "/hello?u=" + encodeURIComponent(location.href) + "&n=" + Object.keys(D).length)
+    .catch(function () {});
 
   // ───────────── HTML 텍스트 ─────────────
   var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, CODE: 1, svg: 0 };

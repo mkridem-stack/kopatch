@@ -5,6 +5,7 @@ XUnity 가 GET /translate?from=en&to=ko&text=... 로 요청하면 번역문을 �
 """
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import re
@@ -37,6 +38,8 @@ class TranslationServer:
         self._stop = threading.Event()
         self.count = 0
         self.files: dict[str, tuple[bytes, str]] = {}   # 경로 → (내용, MIME) 예: 한글 폰트
+        self.missed_path = None   # HTML5 훅이 알려준 '번역 못 한 문장' 저장 위치 (Path)
+        self._missed_lock = threading.Lock()
 
     def start(self) -> None:
         server = self
@@ -49,6 +52,11 @@ class TranslationServer:
                 u = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
                 if u.path == "/ping":
+                    return self._send(200, "ok")
+                if u.path == "/hello":
+                    url = (qs.get("u") or [""])[0]
+                    n = (qs.get("n") or ["0"])[0]
+                    server.on_event("hello", f"✔ 게임 화면에 번역 스크립트 연결됨 (사전 {n}문장): {url[:80]}")
                     return self._send(200, "ok")
                 if u.path in server.files:
                     data, ctype = server.files[u.path]
@@ -73,6 +81,18 @@ class TranslationServer:
                     return self._send(500, str(e))
                 self._send(200, result)
 
+            def do_POST(self):
+                u = urllib.parse.urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(min(n, 20_000_000)) if n else b""
+                if u.path == "/missed" and server.missed_path is not None:
+                    try:
+                        server.add_missed(json.loads(body.decode("utf-8")))
+                    except (ValueError, OSError) as e:
+                        log.warning("missed 저장 실패: %s", e)
+                    return self._send(200, "ok")
+                return self._send(404, "not found")
+
             def _send(self, code: int, body: str):
                 data = body.encode("utf-8")
                 self.send_response(code)
@@ -86,6 +106,15 @@ class TranslationServer:
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         threading.Thread(target=self._worker, daemon=True).start()
         self.on_event("start", f"번역 서버 실행 중: http://127.0.0.1:{self.port}")
+
+    def add_missed(self, keys: list) -> None:
+        with self._missed_lock:
+            path = self.missed_path
+            have = set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
+            new = {k for k in keys if isinstance(k, str) and k.strip()} - have
+            if new:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(sorted(have | new), ensure_ascii=False), encoding="utf-8")
 
     def stop(self) -> None:
         self._stop.set()
