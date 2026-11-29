@@ -75,14 +75,12 @@ class KirikiriHandler(EngineHandler):
         return (Path(game_dir) / "data.xp3").exists()
 
 
-class ElectronHandler(EngineHandler):
-    name = "electron"
-    label = "HTML5/Electron (TyranoScript, Construct 등)"
+class NWJSHandler(EngineHandler):
+    name = "nwjs"
+    label = "HTML5 (NW.js package.nw)"
     supported = False
-    note = "HTML5 기반 게임(app.asar / package.nw)은 다음 버전에서 지원 예정입니다."
+    note = "package.nw 로 묶인 NW.js 게임은 다음 버전에서 지원 예정입니다."
 
     @classmethod
     def detect(cls, game_dir: Path) -> bool:
-        d = Path(game_dir)
-        return (d / "resources" / "app.asar").exists() or (d / "package.nw").exists() \
-            or (d / "resources" / "app" / "package.json").exists()
+        return (Path(game_dir) / "package.nw").exists()

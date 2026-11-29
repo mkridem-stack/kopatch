@@ -54,11 +54,19 @@ class Project:
             raise RuntimeError("게임 엔진을 판별하지 못했습니다. 게임 설치 폴더가 맞는지 확인하세요.")
         self.handler: EngineHandler = handler
         self.work = handler.work
-        self.work.mkdir(parents=True, exist_ok=True)
         self.glossary_path = self.work / "glossary.txt"
-        Glossary.ensure_template(self.glossary_path)
-        self.cache = TranslationCache(self.work / "cache.sqlite")
         self.translator: Translator | None = None
+        self._cache: TranslationCache | None = None
+        if handler.supported:  # 지원하지 않는 엔진이면 게임 폴더에 아무것도 만들지 않음
+            self.work.mkdir(parents=True, exist_ok=True)
+            Glossary.ensure_template(self.glossary_path)
+
+    @property
+    def cache(self) -> TranslationCache:
+        if self._cache is None:
+            self.work.mkdir(parents=True, exist_ok=True)
+            self._cache = TranslationCache(self.work / "cache.sqlite")
+        return self._cache
 
     def make_translator(self) -> Translator:
         s = self.settings
@@ -83,6 +91,10 @@ class Project:
 
     def apply(self, translations: dict[str, str]) -> str:
         font = get_font(self.settings.font) if self.settings.font else None
+        if getattr(self.handler, "merge_cache", False):
+            # 실시간 번역 서버로 번역된 문장도 사전에 포함 (사람이 고친 번역 우선)
+            translations = {**self.cache.all(), **translations}
+            return self.handler.apply(translations, font, port=self.settings.port)
         return self.handler.apply(translations, font)
 
     def restore(self) -> int:

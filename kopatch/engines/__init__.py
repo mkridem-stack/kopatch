@@ -6,15 +6,16 @@ from pathlib import Path
 from .base import EngineHandler
 from .renpy import RenPyHandler
 from .rpgmaker import RPGMakerHandler
+from .electron import ElectronHandler
 from .unity import UnityHandler
-from .unsupported import (ElectronHandler, GameMakerHandler, GodotHandler, KirikiriHandler,
+from .unsupported import (GameMakerHandler, GodotHandler, KirikiriHandler, NWJSHandler,
                           RPGMakerOldHandler, UnrealHandler, WolfRPGHandler)
 
 # 순서 중요: 더 구체적인 것부터
 HANDLERS: list[type[EngineHandler]] = [
-    RPGMakerHandler, RenPyHandler, UnityHandler,
+    RPGMakerHandler, RenPyHandler, UnityHandler, ElectronHandler,
     UnrealHandler, RPGMakerOldHandler, WolfRPGHandler, KirikiriHandler,
-    GameMakerHandler, GodotHandler, ElectronHandler,
+    GameMakerHandler, GodotHandler, NWJSHandler,
 ]
 
 # 하위 폴더 탐색 시 들어가지 않을 폴더 (게임 내부 데이터 폴더라 시간만 오래 걸림)

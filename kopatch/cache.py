@@ -40,6 +40,10 @@ class TranslationCache:
             )
             self.db.commit()
 
+    def all(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self.db.execute("SELECT src, dst FROM tm ORDER BY manual"))
+
     def export_csv(self, out: Path) -> int:
         """엑셀에서 열어 검수할 수 있는 CSV로 내보내기."""
         with self._lock:

@@ -319,8 +319,10 @@ class App(tk.Tk):
                 ("원상 복구", self.restore, False),
             ])
         else:
+            live = [("실시간 번역 서버 시작/중지", self.toggle_server, False)] if getattr(h, "live", False) else []
             self._set_actions([
                 ("한글패치 시작", self.run_patch, True),
+                *live,
                 ("용어집 편집", self.edit_glossary, False),
                 ("번역 검수(CSV)", self.review_menu, False),
                 ("원상 복구", self.restore, False),
@@ -407,7 +409,8 @@ class App(tk.Tk):
         try:
             p = self.project
             p.settings = self._collect_settings()
-            p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
+            if hasattr(p.handler, "configure"):
+                p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
             tr = p.make_translator()
             self.server = TranslationServer(tr, p.settings.port, on_event=lambda k, m: self.events.put(("log", m)))
             self.server.start()

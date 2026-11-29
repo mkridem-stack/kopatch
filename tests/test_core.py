@@ -370,3 +370,84 @@ class DetectTest(unittest.TestCase):
         self.assertIsNone(detect_engine(tmp / "Games" / "Unknown"))
         self.assertIn("thing.exe", diagnose(tmp / "Games" / "Unknown"))
         shutil.rmtree(tmp)
+
+
+def make_electron_game(root: Path) -> Path:
+    from kopatch.engines import asar as asarlib
+    src = root / "_src"
+    (src / "dist").mkdir(parents=True)
+    (src / "package.json").write_text('{"name":"ailab","main":"main.js"}')
+    (src / "main.js").write_text("const {app}=require('electron'); win.loadFile('dist/index.html');")
+    (src / "dist" / "index.html").write_text(
+        '<!doctype html><html><head><meta charset="utf-8"><title>AI Lab</title></head><body>'
+        '<button id="b" title="Start the game">Start</button><div id="d"></div>'
+        '<canvas id="c" width="300" height="80"></canvas><script src="bundle.js"></script></body></html>',
+        encoding="utf-8")
+    (src / "dist" / "bundle.js").write_text(
+        'const t={hire:"Hire Researcher",msg:"Your lab has grown!",cls:"flex items-center justify-between",'
+        'k:"onClick",u:"https://x.com/a",img:"assets/bg.png",css:"0 0 4px rgba(0,0,0,.5)",fn:"return a&&b"};'
+        'document.getElementById("d").textContent=t.hire;'
+        'var x=document.getElementById("c").getContext("2d");x.fillText("Day "+5,10,40);'
+        'window.__drawn=true;', encoding="utf-8")
+    res = root / "resources"
+    res.mkdir(parents=True)
+    asarlib.pack(src, res / "app.asar")
+    shutil.rmtree(src)
+    (res / "game-assets").mkdir()
+    (res / "game-assets" / "events.json").write_text(json.dumps({"e": [{"title": "Funding Round", "id": "ev_1"}]}))
+    (root / "AI Lab Tycoon.exe").write_bytes(b"MZ" + b"\0" * 100)
+    return root
+
+
+class ElectronTest(unittest.TestCase):
+    def test_asar_roundtrip(self):
+        from kopatch.engines import asar as asarlib
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "a" / "sub").mkdir(parents=True)
+        (tmp / "a" / "x.txt").write_text("hello")
+        (tmp / "a" / "sub" / "y.bin").write_bytes(bytes(range(256)) * 3)
+        asarlib.pack(tmp / "a", tmp / "t.asar")
+        asarlib.extract(tmp / "t.asar", tmp / "b")
+        self.assertEqual((tmp / "b" / "x.txt").read_text(), "hello")
+        self.assertEqual((tmp / "b" / "sub" / "y.bin").read_bytes(), bytes(range(256)) * 3)
+        shutil.rmtree(tmp)
+
+    def test_looks_human(self):
+        from kopatch.engines.electron import looks_human, to_template
+        for s in ("Hire Researcher", "Your lab has grown!", "Start", "Funding Round", "Day {n} begins"):
+            self.assertTrue(looks_human(s), s)
+        for s in ("flex items-center justify-between", "onClick", "https://x.com/a", "assets/bg.png",
+                  "0 0 4px rgba(0,0,0,.5)", "return a&&b", "ev_1", "utf-8", "getElementById", "useState hook"):
+            self.assertFalse(looks_human(s), s)
+        self.assertEqual(to_template("Day 5", "5일차"), ("Day ⟨0⟩", "⟨0⟩일차"))
+        self.assertIsNone(to_template("Day 5", "다섯째 날"))
+
+    def test_extract_apply_restore(self):
+        tmp = Path(tempfile.mkdtemp())
+        g = make_electron_game(tmp / "game")
+        h = detect_engine(g)
+        self.assertEqual(h.name, "electron")
+        texts = {e.text for e in h.extract()}
+        for s in ("Hire Researcher", "Your lab has grown!", "Start", "Start the game", "Funding Round", "AI Lab"):
+            self.assertIn(s, texts)
+        self.assertNotIn("flex items-center justify-between", texts)
+        font = tmp / "ko.ttf"
+        font.write_bytes(b"\0" * 20000)
+        h.apply({"Start": "시작", "Hire Researcher": "연구원 고용", "Day 5": "5일차"}, font)
+        res = g / "resources"
+        self.assertFalse((res / "app.asar").exists())
+        self.assertTrue((res / "app.asar.kopatch-orig").exists())
+        html = (res / "app" / "dist" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('src="kopatch/kopatch.js"', html)
+        self.assertLess(html.index("kopatch.js"), html.index("bundle.js"))
+        d = (res / "app" / "dist" / "kopatch" / "kopatch_dict.js").read_text(encoding="utf-8")
+        self.assertIn('"Day ⟨0⟩": "⟨0⟩일차"', d)
+        h2 = detect_engine(g)  # 패치 후에도 다시 인식/재적용 가능
+        self.assertEqual(h2.name, "electron")
+        self.assertIn("Hire Researcher", {e.text for e in h2.extract()})
+        h2.apply({"Start": "시작"}, None)
+        self.assertGreater(h2.restore(), 0)
+        self.assertTrue((res / "app.asar").exists())
+        self.assertFalse((res / "app").exists())
+        self.assertFalse((res / "app.asar.kopatch-orig").exists())
+        shutil.rmtree(tmp)

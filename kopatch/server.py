@@ -67,6 +67,7 @@ class TranslationServer:
                 data = body.encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")  # HTML5 게임(file://)에서 호출 허용
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

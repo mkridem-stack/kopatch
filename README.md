@@ -15,7 +15,8 @@
 | **RPG Maker MV / MZ** | 데이터 파일을 직접 번역 (오프라인) | ✅ |
 | **Ren'Py** (비주얼 노벨) | 게임을 1회 실행해 대사 추출 → 번역 → 실행 중 교체 | ✅ (실제 게임 테스트 필요) |
 | **Unity** (Mono / IL2CPP) | BepInEx + XUnity.AutoTranslator 자동 설치, KoPatch 번역 서버 연동 | ✅ |
-| Unreal, Godot, GameMaker, RPG Maker VX Ace, WOLF RPG, KiriKiri, HTML5 | 감지만 함 | 예정 |
+| **HTML5 / Electron** (`resources/app.asar`) | 파일에서 문장 추출·사전 번역 + 실행 중 화면 텍스트/캔버스 교체, 실시간 번역 서버 | ✅ |
+| Unreal, Godot, GameMaker, RPG Maker VX Ace, WOLF RPG, KiriKiri, NW.js(package.nw) | 감지만 함 | 예정 |
 
 ## 번역 엔진 (모두 무료로 사용 가능)
 
@@ -36,6 +37,8 @@ AI 엔진(Gemini, Ollama)은 용어집, 말투, 문맥을 이해해서 번역하
 2. 게임을 고르고 번역 엔진을 선택합니다.
 3. 엔진에 따라 진행합니다.
    - **RPG Maker / Ren'Py**: **[한글패치 시작]**을 누르고 끝나면 게임을 실행합니다.
+   - **HTML5 / Electron**: **[한글패치 시작]** 후 게임을 실행합니다. 영어로 남는 문장이 있으면
+     **[실시간 번역 서버 시작]**을 켜고 플레이하면 그 자리에서 번역되고, 다음 [한글패치 시작] 때 사전에 저장됩니다.
    - **Unity**: **[① 번역 모드 설치]**와 **[② 번역 서버 시작]**을 누른 뒤 스팀에서 게임을 실행합니다.
      게임 중에 나오는 문장이 실시간으로 번역되고 저장됩니다. 한 번 번역된 문장은 다음부터 즉시 표시됩니다.
 4. 번역을 더 다듬고 싶으면 다음 기능을 씁니다.
