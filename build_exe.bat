@@ -18,7 +18,9 @@ python -m pip install --upgrade --quiet pyinstaller || goto :fail
 
 echo [3/3] KoPatch.exe 빌드 중... (1~2분)
 python -m PyInstaller --noconfirm --onefile --windowed --name KoPatch ^
-  --add-data "kopatch\engines\renpy_hook.rpy;kopatch\engines" run_kopatch.py || goto :fail
+  --add-data "kopatch\engines\renpy_hook.rpy;kopatch\engines" ^
+  --add-data "kopatch\engines\electron_hook.js;kopatch\engines" run_kopatch.py || goto :fail
+dist\KoPatch.exe selfcheck || goto :fail
 
 echo.
 echo 완료! dist\KoPatch.exe 를 원하는 곳에 복사해서 쓰면 됩니다.

@@ -21,7 +21,13 @@ jobs:
       - name: Build exe
         run: |
           python -m pip install pyinstaller
-          python -m PyInstaller --noconfirm --onefile --windowed --name KoPatch --add-data "kopatch/engines/renpy_hook.rpy;kopatch/engines" run_kopatch.py
+          python -m PyInstaller --noconfirm --onefile --windowed --name KoPatch --add-data "kopatch/engines/renpy_hook.rpy;kopatch/engines" --add-data "kopatch/engines/electron_hook.js;kopatch/engines" run_kopatch.py
+      - name: Self-check built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\KoPatch.exe -ArgumentList selfcheck -Wait -PassThru
+          Get-Content "$env:USERPROFILE\.kopatch\selfcheck.txt"
+          if ($p.ExitCode -ne 0) { throw "selfcheck failed: exit $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: KoPatch-windows

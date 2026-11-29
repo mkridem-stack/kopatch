@@ -468,3 +468,23 @@ class ElectronLauncherTest(unittest.TestCase):
         self.assertTrue((g / "resources" / "app.asar").exists())   # 게임 파일은 그대로
         self.assertFalse((g / "resources" / "app").exists())
         shutil.rmtree(tmp)
+
+
+class PackagingTest(unittest.TestCase):
+    def test_all_resources_bundled(self):
+        """kopatch/ 안의 .py 가 아닌 파일은 모두 exe 빌드 설정에 포함돼야 한다 (v0.3.0 사고 재발 방지)."""
+        root = Path(__file__).resolve().parents[1]
+        resources = [p for p in (root / "kopatch").rglob("*") if p.is_file() and p.suffix not in (".py", ".pyc")]
+        self.assertTrue(resources)
+        for cfg in (root / ".github/workflows/build.yml", root / "build_exe.bat"):
+            text = cfg.read_text(encoding="utf-8").replace("\\", "/")
+            for r in resources:
+                self.assertIn(r.relative_to(root).as_posix(), text, f"{cfg.name} 에 {r.name} 누락")
+
+    def test_selfcheck(self):
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            self.skipTest("tkinter 없는 환경")
+        from kopatch.__main__ import main
+        self.assertEqual(main(["selfcheck"]), 0)

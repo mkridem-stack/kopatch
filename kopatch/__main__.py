@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--font", help=f"폰트: {', '.join(FONTS)} 또는 .ttf 경로, none=폰트 변경 안 함")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("list")
+    sub.add_parser("selfcheck", help="실행 파일에 필요한 리소스가 모두 들어 있는지 점검")
     for name in ("patch", "unity", "restore", "detect", "extract"):
         p = sub.add_parser(name)
         p.add_argument("game")
@@ -50,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.cmd == "selfcheck":
+        return selfcheck()
     if not args.cmd:
         from .gui import run_gui
         return run_gui()
@@ -128,6 +131,33 @@ def main(argv: list[str] | None = None) -> int:
         print(f"배포용 패치 생성: {h.export_patch(Path(args.zip))}")
         return 0
     return 1
+
+
+def selfcheck() -> int:
+    """배포용 exe 점검: 코드가 읽는 모든 리소스 파일이 실제로 있는지, 주요 모듈이 import 되는지."""
+    import importlib
+    from .engines import electron, renpy
+    problems = []
+    for path in (electron.HOOK_SRC, renpy.HOOK_SRC):
+        try:
+            if len(path.read_text(encoding="utf-8")) < 100:
+                problems.append(f"내용 없음: {path}")
+        except OSError as e:
+            problems.append(f"없음: {path} ({e})")
+    for mod in ("kopatch.gui", "kopatch.cdp", "kopatch.server", "kopatch.engines.unity"):
+        try:
+            importlib.import_module(mod)
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"import 실패: {mod} ({e})")
+    out = "\n".join(problems) if problems else "OK"
+    print(out)
+    try:  # 창 모드 exe 는 콘솔 출력이 안 보이므로 파일로도 남김
+        from pathlib import Path as _P
+        _P.home().joinpath(".kopatch").mkdir(exist_ok=True)
+        _P.home().joinpath(".kopatch", "selfcheck.txt").write_text(out, encoding="utf-8")
+    except OSError:
+        pass
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
