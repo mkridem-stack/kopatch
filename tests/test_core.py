@@ -451,3 +451,20 @@ class ElectronTest(unittest.TestCase):
         self.assertFalse((res / "app").exists())
         self.assertFalse((res / "app.asar.kopatch-orig").exists())
         shutil.rmtree(tmp)
+
+
+class ElectronLauncherTest(unittest.TestCase):
+    def test_integrity_fuse_means_launcher(self):
+        from kopatch.engines.asar import FUSE_SENTINEL, read_fuses
+        tmp = Path(tempfile.mkdtemp())
+        g = make_electron_game(tmp / "game")
+        exe = g / "AI Lab Tycoon.exe"
+        exe.write_bytes(b"MZ" + b"\0" * 5000 + FUSE_SENTINEL + b"\x01\x0800001000" + b"\0" * 100)
+        self.assertEqual(read_fuses(exe)["EnableEmbeddedAsarIntegrityValidation"], "1")
+        h = detect_engine(g)
+        self.assertTrue(h.needs_launcher)
+        msg = h.apply({"Start": "시작"}, None)
+        self.assertIn("한글로 게임 실행", msg)
+        self.assertTrue((g / "resources" / "app.asar").exists())   # 게임 파일은 그대로
+        self.assertFalse((g / "resources" / "app").exists())
+        shutil.rmtree(tmp)

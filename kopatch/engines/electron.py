@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import json
 import re
+import socket
+import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Iterator
 
@@ -154,7 +158,17 @@ class ElectronHandler(EngineHandler):
         exes = sorted(self.game_dir.glob("*.exe"), key=lambda p: p.stat().st_size, reverse=True)
         return exes[0] if exes else None
 
+    @property
+    def needs_launcher(self) -> bool:
+        """게임 파일 수정이 막혀 있으면(무결성 검사) KoPatch 가 게임을 실행하며 번역을 넣는다."""
+        if not hasattr(self, "_fuses"):
+            self._fuses = asarlib.read_fuses(self.exe) if self.exe else {}
+        return self._fuses.get("EnableEmbeddedAsarIntegrityValidation") == "1" and not self.backup.has_patch
+
     def describe(self) -> str:
+        if self.needs_launcher:
+            return ("HTML5/Electron (파일 보호됨) — 게임 파일은 그대로 두고, "
+                    "KoPatch 의 [한글로 게임 실행] 으로 켜면 한국어로 표시됩니다")
         return "HTML5/Electron — 화면 텍스트를 실행 중에 바꿔치기 (번역 서버를 켜면 새 문장도 실시간 번역)"
 
     # ───────────────────────────── 파일 순회 ─────────────────────────────
@@ -254,6 +268,10 @@ class ElectronHandler(EngineHandler):
         return {"d": d, "t": t}
 
     def apply(self, translations: dict[str, str], font_path: Path | None, port: int = 18765) -> str:
+        if self.needs_launcher:
+            n = len([1 for k, v in translations.items() if v and k != v])
+            return (f"{n}개 문장 번역 준비 완료.\n이 게임은 파일 수정이 막혀 있어 게임 파일은 건드리지 않았습니다.\n"
+                    "[▶ 한글로 게임 실행] 버튼으로 게임을 켜면 한국어로 표시됩니다.")
         self._repack = False
         app = self._prepare()
         data = self.build_dict(translations)
@@ -282,3 +300,60 @@ class ElectronHandler(EngineHandler):
             asarlib.pack(app, self.asar)
         return (f"사전 {len(data['d'])}문장 + 숫자 틀 {len(data['t'])}개 적용 완료 (HTML5/Electron)\n"
                 "화면에서 영어로 남는 문장은 '실시간 번역 서버'를 켜고 게임을 하면 바로 번역됩니다.")
+
+
+    # ───────────────────────── 실행기 방식 (파일 수정 없음) ─────────────────────────
+    def launch(self, translations: dict[str, str], server_port: int, font_path: Path | None,
+               log=print, stop: threading.Event | None = None) -> subprocess.Popen:
+        """게임을 원격 디버깅 모드로 실행하고, 열리는 모든 창에 번역 스크립트를 넣는다.
+
+        게임이 끝날 때까지 백그라운드 스레드가 새 창을 감시한다.
+        """
+        from .. import cdp
+        if not self.exe:
+            raise RuntimeError("게임 실행 파일(.exe)을 찾지 못했습니다.")
+        data = self.build_dict(translations)
+        data.update(port=server_port, live=True, font=bool(font_path),
+                    base=f"http://127.0.0.1:{server_port}/kopatch/")
+        source = ("window.__KOPATCH = " + json.dumps(data, ensure_ascii=False) + ";\n" +
+                  HOOK_SRC.read_text(encoding="utf-8"))
+        dbg = _free_port()
+        proc = subprocess.Popen([str(self.exe), f"--remote-debugging-port={dbg}"], cwd=str(self.game_dir))
+        log(f"게임 실행 (사전 {len(data['d'])}문장). 창이 뜨면 자동으로 한국어가 적용됩니다…")
+        stop = stop or threading.Event()
+
+        def watch():
+            done: dict[str, object] = {}   # 대상 ID → 열린 세션 (닫으면 번역 스크립트가 사라짐)
+            t0, connected = time.time(), False
+            while proc.poll() is None and not stop.is_set():
+                try:
+                    targets = cdp.list_targets(dbg)
+                    connected = True
+                except OSError:
+                    if not connected and time.time() - t0 > 90:
+                        log("✖ 게임에 연결하지 못했습니다. 게임이 이미 켜져 있었다면 완전히 끄고 다시 시도하세요. "
+                            "그래도 안 되면 이 게임은 실행기 방식을 막고 있을 수 있습니다.")
+                        return
+                    time.sleep(1)
+                    continue
+                for t in targets:
+                    if t.get("type") in ("page", "webview") and t.get("id") not in done \
+                            and t.get("webSocketDebuggerUrl") and not t.get("url", "").startswith("devtools://"):
+                        try:
+                            done[t["id"]] = cdp.inject(t["webSocketDebuggerUrl"], source)
+                            log(f"한글 적용됨: {t.get('title') or t.get('url', '')[:60]}")
+                        except (OSError, cdp.CDPError) as e:
+                            log(f"적용 재시도 중… ({e})")
+                time.sleep(1)
+            for sess in done.values():
+                sess.close()
+            log("게임이 종료되었습니다.")
+
+        threading.Thread(target=watch, daemon=True).start()
+        return proc
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]

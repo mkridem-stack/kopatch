@@ -19,7 +19,7 @@
   Object.keys(D).forEach(function (k) { OUT.add(D[k]); });
 
   var script = document.currentScript;
-  var BASE = script && script.src ? script.src.replace(/[^\/]*$/, "") : "kopatch/";
+  var BASE = DATA.base || (script && script.src ? script.src.replace(/[^\/]*$/, "") : "kopatch/");
 
   // ───────────── 번역 조회 ─────────────
   function hasLatin(s) { return /[A-Za-z]{2,}/.test(s); }
@@ -119,7 +119,7 @@
   var rescanTimer = null;
   function rescanSoon() {
     if (rescanTimer) return;
-    rescanTimer = setTimeout(function () { rescanTimer = null; walk(document.documentElement); }, 300);
+    rescanTimer = setTimeout(function () { rescanTimer = null; if (document.documentElement) walk(document.documentElement); }, 300);
   }
 
   var obs = new MutationObserver(function (muts) {
@@ -136,13 +136,14 @@
   });
 
   // 페이지가 그려지는 중에도 바로 감시 (번역 전 영어가 잠깐 보이는 깜빡임 방지)
-  obs.observe(document.documentElement, {
+  // (문서가 막 만들어진 시점엔 <html> 이 아직 없을 수 있어 document 자체를 감시)
+  obs.observe(document, {
     childList: true, subtree: true, characterData: true,
     attributes: true, attributeFilter: ATTRS.concat(["value"])
   });
 
   function start() {
-    walk(document.documentElement);
+    if (document.documentElement) walk(document.documentElement);
     addKoreanFaces();
   }
 

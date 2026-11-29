@@ -319,6 +319,14 @@ class App(tk.Tk):
                 ("원상 복구", self.restore, False),
             ])
         else:
+            if getattr(h, "needs_launcher", False):
+                self._set_actions([
+                    ("① 번역 준비", self.run_patch, True),
+                    ("② ▶ 한글로 게임 실행", self.launch_game, True),
+                    ("용어집 편집", self.edit_glossary, False),
+                    ("번역 검수(CSV)", self.review_menu, False),
+                ])
+                return
             live = [("실시간 번역 서버 시작/중지", self.toggle_server, False)] if getattr(h, "live", False) else []
             self._set_actions([
                 ("한글패치 시작", self.run_patch, True),
@@ -418,6 +426,32 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("서버 시작 실패", str(e))
             self.server = None
+
+    def launch_game(self):
+        """파일을 고칠 수 없는 게임: KoPatch 가 게임을 실행하며 번역을 넣는다."""
+        from .fonts import get_font
+        from .server import TranslationServer
+        p = self.project
+
+        def job():
+            font = None
+            if p.settings.font:
+                try:
+                    font = get_font(p.settings.font)
+                except Exception as e:  # noqa: BLE001
+                    self.events.put(("log", f"폰트 다운로드 실패 — 윈도우 기본 한글 폰트를 사용합니다 ({e})"))
+            if self.server is None:
+                tr = p.make_translator()
+                self.server = TranslationServer(tr, p.settings.port,
+                                                on_event=lambda k, m: self.events.put(("log", m)))
+                self.server.start()
+            if font:
+                self.server.files["/kopatch/ko.ttf"] = (font.read_bytes(), "font/ttf")
+            proc = p.handler.launch(p.cache.all(), p.settings.port, font,
+                                    log=lambda m: self.events.put(("log", m)))
+            return (f"게임을 실행했습니다 (PID {proc.pid}).\n"
+                    "게임하는 동안 KoPatch 를 켜 두세요. 처음 보는 문장도 바로 번역되어 저장됩니다.")
+        self._run_bg("한글로 게임 실행", job)
 
     def unity_apply(self):
         p = self.project

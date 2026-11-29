@@ -36,6 +36,7 @@ class TranslationServer:
         self.httpd: ThreadingHTTPServer | None = None
         self._stop = threading.Event()
         self.count = 0
+        self.files: dict[str, tuple[bytes, str]] = {}   # 경로 → (내용, MIME) 예: 한글 폰트
 
     def start(self) -> None:
         server = self
@@ -49,6 +50,15 @@ class TranslationServer:
                 qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
                 if u.path == "/ping":
                     return self._send(200, "ok")
+                if u.path in server.files:
+                    data, ctype = server.files[u.path]
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if u.path != "/translate":
                     return self._send(404, "not found")
                 text = (qs.get("text") or [""])[0]
