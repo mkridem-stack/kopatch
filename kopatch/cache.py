@@ -28,6 +28,14 @@ class TranslationCache:
                 row = self.db.execute("SELECT dst FROM tm WHERE src=? AND manual=1", (src,)).fetchone()
         return row[0] if row else None
 
+    def get_entry(self, src: str, kind: str = "") -> tuple[str, str, bool] | None:
+        """(번역, 번역한 엔진, 사람이 고쳤는지)"""
+        with self._lock:
+            row = self.db.execute("SELECT dst, backend, manual FROM tm WHERE src=? AND kind=?", (src, kind)).fetchone()
+            if row is None and kind:
+                row = self.db.execute("SELECT dst, backend, manual FROM tm WHERE src=? AND manual=1", (src,)).fetchone()
+        return (row[0], row[1] or "", bool(row[2])) if row else None
+
     def put(self, src: str, dst: str, kind: str = "", backend: str = "", manual: bool = False) -> None:
         with self._lock:
             if not manual:

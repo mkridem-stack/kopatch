@@ -36,20 +36,58 @@
     return null;
   }
 
+  // 틀 문장 → 정규식 ("Dear ⟨0⟩, welcome" 은 "Dear MG, welcome" 과 일치)
+  var RX = null;
+  function buildRx() {
+    RX = [];
+    Object.keys(T).forEach(function (k) {
+      var parts = k.split(/\u27e8(\d+)\u27e9/);
+      if (parts.length < 3) return;
+      var src = "^", order = [], longest = "";
+      for (var i = 0; i < parts.length; i++) {
+        if (i % 2 === 0) {
+          src += parts[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (parts[i].length > longest.length) longest = parts[i];
+        } else { src += "(.+?)"; order.push(+parts[i]); }
+      }
+      if (longest.replace(/\s/g, "").length < 3) return;   // 고정 글자가 너무 짧으면 오매칭 위험
+      RX.push({ re: new RegExp(src + "$"), order: order, key: k, hint: longest });
+    });
+    RX.sort(function (a, b) { return b.hint.length - a.hint.length; });
+  }
+  function rxLookup(core) {
+    if (!RX) buildRx();
+    for (var i = 0; i < RX.length; i++) {
+      var r = RX[i];
+      if (core.indexOf(r.hint) < 0) continue;
+      var m = r.re.exec(core);
+      if (!m) continue;
+      var vals = [];
+      for (var j = 0; j < r.order.length; j++) vals[r.order[j]] = m[j + 1];
+      return T[r.key].replace(/\u27e8(\d+)\u27e9/g, function (_, n) { return vals[+n] != null ? vals[+n] : ""; });
+    }
+    return null;
+  }
+  // 사전에 없다고 확인된 문장 → 번역 요청에 쓸 key (캔버스는 매 프레임 다시 그리므로 재검색 방지)
+  var MISS = new Map();
+
   function lookup(core) {
+    var mk = MISS.get(core);
+    if (mk !== undefined) { ask(mk); return null; }   // ask 는 재시도 시각 전이면 아무것도 안 함
     var v = variant(core);
     if (v != null) return v;
+    var key = core, nums = [];
     if (/\d/.test(core)) {
-      var nums = [];
-      var key = core.replace(NUM, function (m) { nums.push(m); return "⟨" + (nums.length - 1) + "⟩"; });
+      key = core.replace(NUM, function (m) { nums.push(m); return "\u27e8" + (nums.length - 1) + "\u27e9"; });
       var tv = T[key];
       if (tv != null) {
-        return tv.replace(/⟨(\d+)⟩/g, function (_, i) { return nums[+i] != null ? nums[+i] : ""; });
+        return tv.replace(/\u27e8(\d+)\u27e9/g, function (_, i) { return nums[+i] != null ? nums[+i] : ""; });
       }
-      ask(key);
-      return null;
     }
-    ask(core);
+    var rv = rxLookup(core);
+    if (rv != null) return rv;
+    MISS.set(core, key);
+    ask(key);
     return null;
   }
 
@@ -106,7 +144,8 @@
     if (!ko || ko === key) { retryLater(key); return; }
     a.busy = false;
     a.tries = 99;
-    if (key.indexOf("\u27e8") >= 0) T[key] = ko; else { D[key] = ko; OUT.add(ko); }
+    if (key.indexOf("\u27e8") >= 0) { T[key] = ko; RX = null; } else { D[key] = ko; OUT.add(ko); }
+    MISS.clear();
     rescanSoon();
   }
 
@@ -207,7 +246,7 @@
   var rescanTimer = null;
   function rescanSoon() {
     if (rescanTimer) return;
-    rescanTimer = setTimeout(function () { rescanTimer = null; if (document.documentElement) walk(document.documentElement); }, 300);
+    rescanTimer = setTimeout(function () { rescanTimer = null; if (document.documentElement) walk(document.documentElement); }, 50);
   }
 
   var obs = new MutationObserver(function (muts) {

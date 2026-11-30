@@ -28,7 +28,7 @@ def guess_kind(text: str) -> str:
 
 
 class TranslationServer:
-    def __init__(self, translator: Translator, port: int, on_event=None, gather_ms: int = 400):
+    def __init__(self, translator: Translator, port: int, on_event=None, gather_ms: int = 150):
         self.translator = translator
         self.port = port
         self.on_event = on_event or (lambda kind, msg: None)

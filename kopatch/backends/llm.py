@@ -8,9 +8,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from .base import Backend, BatchContext, BatchItem, BackendError, http_request
+
+log = logging.getLogger("kopatch")
 
 PRESETS = {
     "gemini": {
@@ -106,6 +109,21 @@ class LLMBackend(Backend):
         parts.append(f"[번역할 문장 (원문 언어: {ctx.src_lang})]\n" + "\n".join(lines))
         return "\n\n".join(parts)
 
+    def _pick_model(self, headers: dict) -> bool:
+        """설정한 모델이 없으면(404) 사용 가능한 모델 중에서 자동 선택."""
+        self._model_fixed = True
+        try:
+            data = json.loads(http_request(self.base_url + "/models", headers=headers, timeout=30, retries=1))
+            ids = [m.get("id", "") for m in data.get("data", [])]
+        except (BackendError, ValueError):
+            return False
+        pick = choose_model(ids)
+        if pick and pick != self.model:
+            log.warning("모델 '%s' 을(를) 찾을 수 없어 '%s' 을(를) 사용합니다.", self.model, pick)
+            self.model = pick
+            return True
+        return False
+
     def translate_batch(self, items: list[BatchItem], ctx: BatchContext) -> list[str]:
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         body = {
@@ -117,7 +135,15 @@ class LLMBackend(Backend):
             ],
             "response_format": {"type": "json_object"},
         }
-        raw = http_request(self.base_url + "/chat/completions", body, headers=headers, timeout=300)
+        try:
+            # 무료 티어는 분당 요청 제한이 있어 재시도를 넉넉히 (최대 약 2분 대기)
+            raw = http_request(self.base_url + "/chat/completions", body, headers=headers, timeout=300, retries=6)
+        except BackendError as e:
+            if "HTTP 404" in str(e) and not getattr(self, "_model_fixed", False) and self._pick_model(headers):
+                body["model"] = self.model
+                raw = http_request(self.base_url + "/chat/completions", body, headers=headers, timeout=300, retries=6)
+            else:
+                raise
         try:
             content = json.loads(raw)["choices"][0]["message"]["content"]
         except Exception as e:  # noqa: BLE001
@@ -130,6 +156,21 @@ class LLMBackend(Backend):
                 v = v.get("text") or v.get("번역") or ""
             out.append(v if isinstance(v, str) else "")
         return out
+
+
+def choose_model(ids: list[str]) -> str | None:
+    """사용 가능한 모델 목록에서 번역에 알맞은 빠른 모델 선택 (예: 가장 최신 gemini-*-flash)."""
+    ids = [i.split("/")[-1] for i in ids]
+    bad = ("lite", "image", "tts", "audio", "live", "embedding", "vision", "thinking", "exp", "preview")
+    good = [i for i in ids if "flash" in i and not any(b in i for b in bad)]
+    if not good:
+        good = [i for i in ids if "flash" in i]
+    if not good:
+        return None
+
+    def ver(i: str) -> tuple:
+        return tuple(int(x) for x in re.findall(r"\d+", i)[:3])
+    return sorted(good, key=ver)[-1]
 
 
 def _parse_json_object(content: str) -> dict:

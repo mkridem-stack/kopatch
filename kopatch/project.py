@@ -28,6 +28,7 @@ class Settings:
     src_lang: str = "en"
     font: str = "nanumgothic"
     port: int = 18765
+    live_fast: bool = True   # 게임 중 실시간 번역은 빠른 Google 로 (AI 엔진은 느리고 분당 요청 제한이 있음)
     games: list = field(default_factory=list)   # 직접 추가한 게임 폴더 (스팀 외)
 
     @classmethod
@@ -68,15 +69,22 @@ class Project:
             self._cache = TranslationCache(self.work / "cache.sqlite")
         return self._cache
 
-    def make_translator(self) -> Translator:
+    def make_translator(self, live: bool = False, upgrade: bool = False) -> Translator:
+        """live=True: 게임 중 실시간 번역용 (설정에 따라 빠른 Google 사용)."""
         s = self.settings
-        backend = make_backend(s.backend, s.api_key, s.model, s.base_url)
+        name = s.backend
+        if live and s.live_fast and name not in ("google", "deepl"):
+            name = "google"
+        backend = make_backend(name, s.api_key, s.model, s.base_url)
         glossary = Glossary.load(self.glossary_path)
-        self.translator = Translator(backend, self.cache, glossary, s.src_lang, self.handler.patterns)
+        self.translator = Translator(backend, self.cache, glossary, s.src_lang, self.handler.patterns,
+                                     upgrade=upgrade)
         return self.translator
 
-    def translate_all(self, progress: Callable[[str, int, int], None] | None = None) -> dict[str, str]:
-        tr = self.translator or self.make_translator()
+    def translate_all(self, progress: Callable[[str, int, int], None] | None = None,
+                      upgrade: bool = False) -> dict[str, str]:
+        """upgrade=True: 다른 엔진으로 번역된 문장까지 지금 엔진으로 다시 번역."""
+        tr = self.make_translator(upgrade=upgrade)
         entries = self.handler.extract()
         # 1단계: 고유명사 먼저 → 자동 용어집 (대사 속 이름 번역 일관성)
         names = self.handler.auto_glossary(entries)

@@ -488,3 +488,43 @@ class PackagingTest(unittest.TestCase):
             self.skipTest("tkinter 없는 환경")
         from kopatch.__main__ import main
         self.assertEqual(main(["selfcheck"]), 0)
+
+
+class UpgradeTest(unittest.TestCase):
+    def test_retranslate_only_other_engine(self):
+        tmp = Path(tempfile.mkdtemp())
+        cache = TranslationCache(tmp / "c.sqlite")
+        cache.put("Yes", "예(구글)", "choice", "google")
+        cache.put("No", "아니(사람)", "choice", "google", manual=True)
+        cache.put("Hello there, traveler.", "안녕(이미 fake)", "dialogue", "fake")
+
+        class Flaky(FakeBackend):
+            def translate_batch(self, items, ctx):
+                return ["" if it.text == "Potion" else FAKE.get(it.text, "x") for it in items]
+        cache.put("Potion", "물약(구글)", "name", "google")
+        tr = Translator(Flaky(), cache, Glossary(), upgrade=True)
+        res = tr.translate([Entry("y", "Yes", "choice"), Entry("n", "No", "choice"),
+                            Entry("h", "Hello there, traveler.", "dialogue"), Entry("p", "Potion", "name")])
+        self.assertEqual(res["y"], "예")                 # 다른 엔진 → 다시 번역
+        self.assertEqual(res["n"], "아니(사람)")         # 사람이 고친 번역 유지
+        self.assertEqual(res["h"], "안녕(이미 fake)")    # 같은 엔진 → 건너뜀
+        self.assertEqual(res["p"], "물약(구글)")         # 다시 번역 실패 → 기존 유지
+        self.assertEqual(tr.upgraded, 1)
+        # upgrade=False 면 캐시 그대로
+        self.assertEqual(Translator(FakeBackend(), cache, Glossary()).translate([Entry("p", "Potion", "name")])["p"],
+                         "물약(구글)")
+        cache.close()
+        shutil.rmtree(tmp)
+
+    def test_template_key_and_model_choice(self):
+        from kopatch.engines.electron import strings_from_js, template_key
+        from kopatch.backends.llm import choose_model
+        self.assertEqual(template_key("Dear ${p.name} — thank you for your interest"),
+                         "Dear ⟨0⟩ — thank you for your interest")
+        self.assertIsNone(template_key("${a}-${b}"))
+        self.assertIsNone(template_key("translate(${x}px, ${y}px)"))
+        js = 'el.textContent = `Dear ${user.name}, welcome to ${lab}!`; x=`${a}px`;'
+        self.assertIn("Dear ⟨0⟩, welcome to ⟨1⟩!", list(strings_from_js(js)))
+        self.assertEqual(choose_model(["models/gemini-2.0-flash", "models/gemini-3.1-flash", "models/gemini-3.1-flash-lite",
+                                       "models/gemini-3.1-pro", "models/text-embedding-004"]), "gemini-3.1-flash")
+        self.assertIsNone(choose_model(["gpt-x"]))

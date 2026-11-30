@@ -142,6 +142,10 @@ class App(tk.Tk):
         ttk.Button(fr, text="파일…", width=6, command=self._pick_font).grid(row=0, column=1, padx=(4, 0))
         ttk.Label(box, text="※ 원래 폰트는 그대로 두고, 한글 글자에만 이 폰트를 씁니다.",
                   style="Sub.TLabel").grid(row=6, column=1, sticky="w", padx=6)
+        self.live_fast_var = tk.BooleanVar(value=self.settings.live_fast)
+        ttk.Checkbutton(box, variable=self.live_fast_var,
+                        text="게임 중 실시간 번역은 빠른 Google 번역 사용 (권장 — 나중에 '다시 번역'으로 품질 개선)"
+                        ).grid(row=7, column=1, sticky="w", padx=6, pady=(4, 0))
 
         self.actions = ttk.Frame(right)
         self.actions.pack(fill="x", pady=10)
@@ -183,6 +187,7 @@ class App(tk.Tk):
         s.src_lang = next((k for k, v in LANGS.items() if v == self.lang_var.get()), "en")
         fl = self.font_var.get()
         s.font = next((k for k, v in FONTS.items() if v["label"] == fl), fl)
+        s.live_fast = bool(self.live_fast_var.get())
         s.save()
         return s
 
@@ -323,6 +328,7 @@ class App(tk.Tk):
                 self._set_actions([
                     ("① 번역 준비", self.run_patch, True),
                     ("② ▶ 한글로 게임 실행", self.launch_game, True),
+                    ("선택한 엔진으로 다시 번역", self.retranslate, False),
                     ("용어집 편집", self.edit_glossary, False),
                     ("번역 검수(CSV)", self.review_menu, False),
                 ])
@@ -331,6 +337,7 @@ class App(tk.Tk):
             self._set_actions([
                 ("한글패치 시작", self.run_patch, True),
                 *live,
+                ("선택한 엔진으로 다시 번역", self.retranslate, False),
                 ("용어집 편집", self.edit_glossary, False),
                 ("번역 검수(CSV)", self.review_menu, False),
                 ("원상 복구", self.restore, False),
@@ -369,7 +376,20 @@ class App(tk.Tk):
     def _progress_cb(self, stage, done, total):
         self.events.put(("progress", (stage, done, total)))
 
-    def run_patch(self):
+    def retranslate(self):
+        s = self._collect_settings()
+        label = BACKEND_CHOICES.get(s.backend, s.backend)
+        if not messagebox.askyesno(
+                "선택한 엔진으로 다시 번역",
+                f"지금 선택된 번역 엔진으로 다시 번역합니다:\n  {label}\n\n"
+                "• 다른 엔진으로 번역된 문장만 다시 번역합니다 (이미 이 엔진으로 번역된 문장은 건너뜀)\n"
+                "• 직접 고친 번역(CSV 검수)은 바뀌지 않습니다\n"
+                "• 다시 번역에 실패한 문장은 기존 번역을 그대로 씁니다\n\n"
+                "문장이 많으면 수십 분 걸릴 수 있습니다. 진행할까요?"):
+            return
+        self.run_patch(upgrade=True)
+
+    def run_patch(self, upgrade: bool = False):
         p = self.project
 
         def job():
@@ -377,8 +397,9 @@ class App(tk.Tk):
             if h.name == "renpy" and not (h.kp / "extracted.json").exists():
                 self.events.put(("log", "게임을 한 번 실행해 대사를 추출합니다. 게임 창이 떴다가 자동으로 꺼집니다…"))
                 h.run_extraction()
-            p.make_translator()
-            tr = p.translate_all(self._progress_cb)
+            tr = p.translate_all(self._progress_cb, upgrade=upgrade)
+            if upgrade and p.translator:
+                self.events.put(("log", f"{p.translator.upgraded}개 문장을 새 엔진으로 다시 번역했습니다."))
             self.events.put(("log", "게임 파일에 적용 중… (원본은 자동 백업됨)"))
             msg = p.apply(tr)
             failed = len(p.translator.failed) if p.translator else 0
@@ -419,7 +440,7 @@ class App(tk.Tk):
             p.settings = self._collect_settings()
             if hasattr(p.handler, "configure"):
                 p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
-            tr = p.make_translator()
+            tr = p.make_translator(live=True)
             self.server = TranslationServer(tr, p.settings.port, on_event=lambda k, m: self.events.put(("log", m)))
             self.server.missed_path = p.work / "missed.json"
             self.server.start()
@@ -442,7 +463,7 @@ class App(tk.Tk):
                 except Exception as e:  # noqa: BLE001
                     self.events.put(("log", f"폰트 다운로드 실패 — 윈도우 기본 한글 폰트를 사용합니다 ({e})"))
             if self.server is None:
-                tr = p.make_translator()
+                tr = p.make_translator(live=True)
                 self.server = TranslationServer(tr, p.settings.port,
                                                 on_event=lambda k, m: self.events.put(("log", m)))
                 self.server.start()

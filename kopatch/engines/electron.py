@@ -81,12 +81,47 @@ def looks_human(s: str) -> bool:
     return True
 
 
+_JS_TPL = re.compile(r"`((?:[^`\\]|\\.){4,400})`")
+
+
+def template_key(raw: str) -> str | None:
+    """`Dear ${name}, welcome` → 'Dear ⟨0⟩, welcome' (사람이 읽는 문장일 때만)."""
+    if "${" not in raw:
+        return None
+    parts, i, n, depth, start = [], 0, 0, 0, 0
+    out = []
+    while i < len(raw):
+        if raw.startswith("${", i) and depth == 0:
+            out.append(raw[start:i])
+            depth, i = 1, i + 2
+            while i < len(raw) and depth:
+                depth += {"{": 1, "}": -1}.get(raw[i], 0)
+                i += 1
+            if depth:
+                return None
+            out.append(f"⟨{n}⟩")
+            n += 1
+            start = i
+            continue
+        i += 1
+    out.append(raw[start:])
+    key = _unescape_js("".join(out))
+    static = re.sub(r"⟨\d+⟩", " ", key)
+    if n > 4 or len(static.split()) < 2 or not looks_human(static):
+        return None
+    return key
+
+
 def strings_from_js(text: str) -> Iterator[str]:
     for m in _JS_STR.finditer(text):
         raw = m.group(1) or m.group(2) or m.group(3) or ""
         s = _unescape_js(raw)
         if looks_human(s):
             yield s
+    for m in _JS_TPL.finditer(text):
+        key = template_key(m.group(1))
+        if key:
+            yield key
 
 
 def strings_from_json(text: str) -> Iterator[str]:

@@ -27,8 +27,11 @@ class Entry:
 
 class Translator:
     def __init__(self, backend: Backend, cache: TranslationCache, glossary: Glossary,
-                 src_lang: str = "en", patterns: Iterable[str] = ()):
+                 src_lang: str = "en", patterns: Iterable[str] = (), upgrade: bool = False):
         self.backend = backend
+        # upgrade=True: 다른 엔진으로 번역해 둔 문장을 지금 엔진으로 다시 번역 (사람이 고친 번역은 제외)
+        self.upgrade = upgrade
+        self.upgraded = 0
         self.cache = cache
         self.glossary = glossary
         self.src_lang = src_lang
@@ -45,6 +48,7 @@ class Translator:
     def translate(self, entries: list[Entry], progress: Callable[[int, int], None] | None = None) -> dict[str, str]:
         out: dict[str, str] = {}
         todo: list[Entry] = []
+        old: dict[str, str] = {}
         seen: dict[tuple[str, str], list[str]] = {}
         for e in entries:
             key = (e.text, e.kind)
@@ -54,10 +58,12 @@ class Translator:
             seen[key] = [e.id]
             if not tu.has_letters(e.text) or tu.is_already_korean(e.text):
                 continue
-            hit = self.cache.get(e.text, e.kind)
-            if hit is not None:
-                out[e.id] = hit
+            hit = self.cache.get_entry(e.text, e.kind)
+            if hit is not None and (not self.upgrade or hit[2] or hit[1] == self.backend.name):
+                out[e.id] = hit[0]
             else:
+                if hit is not None:
+                    old[e.id] = hit[0]   # 다시 번역에 실패하면 기존 번역 유지
                 todo.append(e)
 
         total, done = len(todo), 0
@@ -73,6 +79,11 @@ class Translator:
                 if ko:
                     out[e.id] = ko
                     self.cache.put(e.text, ko, e.kind, self.backend.name)
+                    if e.id in old:
+                        self.upgraded += 1
+                elif e.id in old:
+                    out[e.id] = old[e.id]
+                    self.failed.append(e.text)
                 else:
                     self.failed.append(e.text)
             done += len(chunk)
