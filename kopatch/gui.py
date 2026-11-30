@@ -120,8 +120,13 @@ class App(tk.Tk):
 
         ttk.Label(box, text="API 키").grid(row=2, column=0, sticky="w")
         self.key_var = tk.StringVar(value=self.settings.api_key)
-        self.key_entry = ttk.Entry(box, textvariable=self.key_var, show="•")
-        self.key_entry.grid(row=2, column=1, sticky="ew", padx=6, pady=2)
+        kf = ttk.Frame(box)
+        kf.grid(row=2, column=1, sticky="ew", padx=6, pady=2)
+        kf.columnconfigure(0, weight=1)
+        self.key_entry = ttk.Entry(kf, textvariable=self.key_var, show="•")
+        self.key_entry.grid(row=0, column=0, sticky="ew")
+        self.key_btn = ttk.Button(kf, text="키 확인", width=8, command=self.test_key)
+        self.key_btn.grid(row=0, column=1, padx=(4, 0))
         ttk.Label(box, text="모델 (선택)").grid(row=3, column=0, sticky="w")
         self.model_var = tk.StringVar(value=self.settings.model)
         ttk.Entry(box, textvariable=self.model_var).grid(row=3, column=1, sticky="ew", padx=6, pady=2)
@@ -164,6 +169,24 @@ class App(tk.Tk):
         self.key_link.configure(text=("▶ " + url_text[1]) if url_text else "키 필요 없음 — 바로 사용 가능")
         needs = key in ("gemini", "deepl", "custom")
         self.key_entry.configure(state="normal" if needs else "disabled")
+        self.key_btn.configure(state="normal" if needs or key in ("ollama", "lmstudio") else "disabled")
+
+    def test_key(self):
+        """짧은 문장 하나를 번역해 보며 키/연결이 정상인지 확인."""
+        s = self._collect_settings()
+
+        def work():
+            from .backends import BatchContext, BatchItem, make_backend
+            try:
+                be = make_backend(s.backend, s.api_key, s.model, s.base_url)
+                out = be.translate_batch([BatchItem("Welcome to your new lab!", "dialogue")], BatchContext())
+                model = getattr(be, "model", "")
+                msg = f"✔ 정상입니다{f' (모델: {model})' if model else ''}\n예시: Welcome to your new lab! → {out[0]}"
+                self.events.put(("keyok", msg))
+            except Exception as e:  # noqa: BLE001
+                self.events.put(("keyfail", str(e)))
+        self._log("번역 엔진 연결 확인 중…")
+        threading.Thread(target=work, daemon=True).start()
 
     def _open_key_help(self):
         h = KEY_HELP.get(self._backend_key())
@@ -182,7 +205,14 @@ class App(tk.Tk):
     def _collect_settings(self) -> Settings:
         s = self.settings
         s.backend = self._backend_key()
-        s.api_key = self.key_var.get().strip()
+        raw_key = self.key_var.get()
+        try:
+            from .backends import clean_api_key
+            s.api_key = clean_api_key(raw_key)
+            if s.api_key != raw_key:
+                self.key_var.set(s.api_key)   # 공백/보이지 않는 문자 제거해서 다시 표시
+        except Exception:  # noqa: BLE001 — 한글 섞인 키는 그대로 두고, 번역 시작 때 안내
+            s.api_key = raw_key.strip()
         s.model = self.model_var.get().strip()
         s.src_lang = next((k for k, v in LANGS.items() if v == self.lang_var.get()), "en")
         fl = self.font_var.get()
@@ -550,6 +580,10 @@ class App(tk.Tk):
                     self.status.configure(text=f"{stage} 번역 중… {done}/{total}")
                 elif kind == "log":
                     self._log(data)
+                elif kind in ("keyok", "keyfail"):
+                    self._log(data if kind == "keyok" else "✖ " + data)
+                    (messagebox.showinfo if kind == "keyok" else messagebox.showerror)(
+                        "키 확인", data)
                 elif kind in ("done", "error"):
                     self.busy = False
                     self.status.configure(text="")

@@ -528,3 +528,13 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(choose_model(["models/gemini-2.0-flash", "models/gemini-3.1-flash", "models/gemini-3.1-flash-lite",
                                        "models/gemini-3.1-pro", "models/text-embedding-004"]), "gemini-3.1-flash")
         self.assertIsNone(choose_model(["gpt-x"]))
+
+
+class ApiKeyTest(unittest.TestCase):
+    def test_clean_key(self):
+        from kopatch.backends import BackendError, clean_api_key, make_backend
+        self.assertEqual(clean_api_key(" AIzaSyABC​123 \n"), "AIzaSyABC123")
+        self.assertEqual(clean_api_key('"AIzaXYZ"'), "AIzaXYZ")
+        with self.assertRaises(BackendError) as cm:
+            make_backend("gemini", "ㅁㅑzaSyABC")
+        self.assertIn("1번째 글자", str(cm.exception))

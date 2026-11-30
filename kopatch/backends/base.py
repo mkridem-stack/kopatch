@@ -63,6 +63,12 @@ def http_request(url: str, data: dict | bytes | None = None, headers: dict | Non
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
         try:
+            for v in hdrs.values():
+                v.encode("latin-1")
+        except UnicodeEncodeError as e:
+            raise BackendError("API 키(또는 설정값)에 한글 등 사용할 수 없는 글자가 섞여 있습니다. "
+                               "한/영 키를 영문으로 바꾸고 키를 다시 붙여넣어 주세요.") from e
+        try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
