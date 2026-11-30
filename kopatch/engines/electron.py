@@ -310,27 +310,52 @@ class ElectronHandler(EngineHandler):
 
 
     # ───────────────────────── 실행기 방식 (파일 수정 없음) ─────────────────────────
-    def launch(self, translations: dict[str, str], server_port: int, font_path: Path | None,
-               log=print, stop: threading.Event | None = None) -> subprocess.Popen:
+    def launch(self, translations: dict[str, str], translate_fn, font_path: Path | None,
+               log=print, missed_fn=None, stop: threading.Event | None = None) -> subprocess.Popen:
         """게임을 원격 디버깅 모드로 실행하고, 열리는 모든 창에 번역 스크립트를 넣는다.
 
-        게임이 끝날 때까지 백그라운드 스레드가 새 창을 감시한다.
+        번역 요청/결과는 디버깅 통로(CDP 바인딩)로 주고받으므로 게임의 네트워크 보안 정책
+        (CSP, 로컬 네트워크 접근 차단 등)의 영향을 받지 않는다.
+        translate_fn(list[str]) -> list[str] : 처음 보는 문장 번역
+        missed_fn(list[str])                  : 화면에 나왔던 미번역 문장 기록
         """
+        import base64
+        from concurrent.futures import ThreadPoolExecutor
         from .. import cdp
         if not self.exe:
             raise RuntimeError("게임 실행 파일(.exe)을 찾지 못했습니다.")
         data = self.build_dict(translations)
-        data.update(port=server_port, live=True, font=bool(font_path),
-                    base=f"http://127.0.0.1:{server_port}/kopatch/")
+        data.update(live=True, font=bool(font_path))
+        if font_path:
+            data["fontData"] = "data:font/ttf;base64," + base64.b64encode(Path(font_path).read_bytes()).decode()
         source = ("window.__KOPATCH = " + json.dumps(data, ensure_ascii=False) + ";\n" +
                   HOOK_SRC.read_text(encoding="utf-8"))
         dbg = _free_port()
         proc = subprocess.Popen([str(self.exe), f"--remote-debugging-port={dbg}"], cwd=str(self.game_dir))
         log(f"게임 실행 (사전 {len(data['d'])}문장). 창이 뜨면 자동으로 한국어가 적용됩니다…")
         stop = stop or threading.Event()
+        pool = ThreadPoolExecutor(max_workers=8)
+
+        def on_message(conn, ctx, msg):
+            kind = msg.get("t")
+            if kind == "hello":
+                log(f"✔ 게임 화면에 번역 스크립트 연결됨 (사전 {msg.get('n')}문장)")
+            elif kind == "missed" and missed_fn:
+                pool.submit(missed_fn, [k for k in msg.get("keys", []) if isinstance(k, str)])
+            elif kind == "tr":
+                keys = [k for k in msg.get("keys", []) if isinstance(k, str)]
+
+                def work():
+                    try:
+                        outs = translate_fn(keys)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"번역 실패 (잠시 후 재시도): {e}")
+                        outs = keys
+                    cdp.reply(conn, ctx, {k: v for k, v in zip(keys, outs)})
+                pool.submit(work)
 
         def watch():
-            done: dict[str, object] = {}   # 대상 ID → 열린 세션 (닫으면 번역 스크립트가 사라짐)
+            done: dict[str, object] = {}   # 대상 ID → 열린 연결 (닫으면 번역 스크립트가 사라짐)
             t0, connected = time.time(), False
             while proc.poll() is None and not stop.is_set():
                 try:
@@ -343,17 +368,20 @@ class ElectronHandler(EngineHandler):
                         return
                     time.sleep(1)
                     continue
+                for tid in [k for k, c in done.items() if c.closed.is_set()]:
+                    done.pop(tid)   # 창이 닫히거나 재생성되면 다시 연결
                 for t in targets:
                     if t.get("type") in ("page", "webview") and t.get("id") not in done \
                             and t.get("webSocketDebuggerUrl") and not t.get("url", "").startswith("devtools://"):
                         try:
-                            done[t["id"]] = cdp.inject(t["webSocketDebuggerUrl"], source)
+                            done[t["id"]] = cdp.attach_bridge(t["webSocketDebuggerUrl"], source, on_message)
                             log(f"한글 적용됨: {t.get('title') or t.get('url', '')[:60]}")
-                        except (OSError, cdp.CDPError) as e:
+                        except (OSError, cdp.CDPError, TimeoutError) as e:
                             log(f"적용 재시도 중… ({e})")
                 time.sleep(1)
-            for sess in done.values():
-                sess.close()
+            for c in done.values():
+                c.close()
+            pool.shutdown(wait=False)
             log("게임이 종료되었습니다.")
 
         threading.Thread(target=watch, daemon=True).start()

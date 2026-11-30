@@ -145,3 +145,97 @@ def inject(ws_url: str, source: str) -> CDPSession:
             pass
     threading.Thread(target=drain, daemon=True).start()
     return s
+
+
+class CDPConnection:
+    """요청/응답 + 이벤트를 동시에 처리하는 연결 (백그라운드 수신 스레드)."""
+
+    def __init__(self, ws_url: str, on_event=None):
+        from concurrent.futures import Future
+        self._Future = Future
+        self.ws = WebSocket(ws_url)
+        self.ws.sock.settimeout(None)
+        self.on_event = on_event or (lambda method, params: None)
+        self._id = 0
+        self._pending: dict[int, object] = {}
+        self._lock = threading.Lock()
+        self.closed = threading.Event()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self) -> None:
+        try:
+            while True:
+                msg = json.loads(self.ws.recv())
+                if "id" in msg:
+                    fut = self._pending.pop(msg["id"], None)
+                    if fut is not None:
+                        if "error" in msg:
+                            fut.set_exception(CDPError(msg["error"].get("message", "CDP 오류")))
+                        else:
+                            fut.set_result(msg.get("result", {}))
+                elif "method" in msg:
+                    try:
+                        self.on_event(msg["method"], msg.get("params", {}))
+                    except Exception:  # noqa: BLE001
+                        pass
+        except (OSError, CDPError, ValueError):
+            pass
+        finally:
+            self.closed.set()
+            for fut in list(self._pending.values()):
+                if not fut.done():
+                    fut.set_exception(CDPError("연결 종료"))
+
+    def send(self, method: str, params: dict | None = None):
+        fut = self._Future()
+        with self._lock:
+            self._id += 1
+            mid = self._id
+            self._pending[mid] = fut
+            self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        return fut
+
+    def call(self, method: str, params: dict | None = None, timeout: float = 15) -> dict:
+        return self.send(method, params).result(timeout=timeout)
+
+    def close(self) -> None:
+        self.ws.close()
+
+
+BRIDGE = "__kopatchBridge"
+
+
+def attach_bridge(ws_url: str, source: str, on_message) -> CDPConnection:
+    """번역 스크립트를 넣고, 페이지 ↔ KoPatch 통신 통로를 연다 (게임의 네트워크 정책과 무관).
+
+    페이지에서 window.__kopatchBridge(JSON문자열) 을 부르면 on_message(conn, context_id, dict) 가 호출된다.
+    """
+    def on_event(method, params):
+        if method == "Runtime.bindingCalled" and params.get("name") == BRIDGE:
+            try:
+                payload = json.loads(params.get("payload") or "{}")
+            except ValueError:
+                return
+            on_message(conn, params.get("executionContextId"), payload)
+
+    conn = CDPConnection(ws_url, on_event)
+    try:
+        conn.call("Page.enable")  # 없으면 새 문서에 스크립트가 들어가지 않는다 (실측)
+        conn.call("Page.setBypassCSP", {"enabled": True})
+        conn.call("Runtime.enable")   # 이게 없으면 새로고침 후 통로(바인딩)가 사라진다 (실측)
+        conn.call("Runtime.addBinding", {"name": BRIDGE})
+        conn.call("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+        conn.call("Runtime.evaluate", {"expression": source, "allowUnsafeEvalBlockedByCSP": True})
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def reply(conn: CDPConnection, context_id, data: dict) -> None:
+    """페이지의 window.__kopatchReceive(data) 호출."""
+    params = {"expression": "window.__kopatchReceive && window.__kopatchReceive(" +
+                            json.dumps(data, ensure_ascii=False) + ")"}
+    if context_id is not None:
+        params["contextId"] = context_id
+    conn.send("Runtime.evaluate", params)

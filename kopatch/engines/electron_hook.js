@@ -69,7 +69,7 @@
   // 실패해도 포기하지 않고 간격을 늘려 재시도. 동시에 보내는 요청 수를 제한해 번역기 요청 제한을 피함.
   var SERVER = "http://127.0.0.1:" + PORT;
   var asked = Object.create(null);   // key → {tries, next}
-  var queue = [], inflight = 0, MAXFLIGHT = 4, timer = null, missed = Object.create(null), missedN = 0;
+  var queue = [], inflight = 0, MAXFLIGHT = 40, timer = null, missed = Object.create(null), missedN = 0;
 
   function ask(key) {
     if (!LIVE) return;
@@ -94,17 +94,52 @@
     a.next = Date.now() + Math.min(60000, 3000 * Math.pow(2, a.tries));  // 6초, 12초, 24초 …
   }
 
+  // 통신 방식: KoPatch 가 게임을 실행한 경우 디버깅 통로(__kopatchBridge) — 게임의 네트워크 정책과 무관.
+  // 그 외(파일 패치 방식)는 로컬 번역 서버에 fetch.
+  // 통로는 문서가 만들어진 뒤에 붙을 수 있으므로 매번 확인한다
+  function bridge() { return typeof window.__kopatchBridge === "function" ? window.__kopatchBridge : null; }
+  var waiting = Object.create(null);   // 통로로 보낸 key → 보낸 시각
+
+  function accept(key, ko) {
+    var a = asked[key];
+    if (!a) return;
+    if (!ko || ko === key) { retryLater(key); return; }
+    a.busy = false;
+    a.tries = 99;
+    if (key.indexOf("\u27e8") >= 0) T[key] = ko; else { D[key] = ko; OUT.add(ko); }
+    rescanSoon();
+  }
+
+  window.__kopatchReceive = function (res) {
+    var keys = Object.keys(res || {});
+    for (var i = 0; i < keys.length; i++) {
+      if (waiting[keys[i]]) { delete waiting[keys[i]]; inflight = Math.max(0, inflight - 1); }
+      accept(keys[i], res[keys[i]]);
+    }
+    pump();
+  };
+
+  // 통로 응답이 너무 늦으면 재시도 대상으로
+  setInterval(function () {
+    var now = Date.now();
+    Object.keys(waiting).forEach(function (k) {
+      if (now - waiting[k] > 90000) { delete waiting[k]; inflight = Math.max(0, inflight - 1); retryLater(k); }
+    });
+    if (bridge()) pump();
+  }, 5000);
+
   function send(key) {
     inflight++;
+    var B = bridge();
+    if (B) {
+      waiting[key] = Date.now();
+      try { B(JSON.stringify({ t: "tr", keys: [key] })); }
+      catch (e) { delete waiting[key]; inflight--; retryLater(key); }
+      return;
+    }
     fetch(SERVER + "/translate?from=auto&to=ko&text=" + encodeURIComponent(key))
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function (ko) {
-        if (!ko || ko === key) { retryLater(key); return; }
-        asked[key].busy = false;
-        asked[key].tries = 99;
-        if (key.indexOf("\u27e8") >= 0) T[key] = ko; else { D[key] = ko; OUT.add(ko); }
-        rescanSoon();
-      })
+      .then(function (ko) { accept(key, ko); })
       .catch(function () { retryLater(key); })
       .then(function () { inflight--; pump(); });
   }
@@ -117,12 +152,22 @@
     var keys = Object.keys(missed);
     if (!keys.length) return;
     missed = Object.create(null);
+    var B = bridge();
+    if (B) { try { B(JSON.stringify({ t: "missed", keys: keys })); } catch (e) { /* 무시 */ } return; }
     fetch(SERVER + "/missed", { method: "POST", body: JSON.stringify(keys) }).catch(function () {});
   }, 5000);
 
   // 연결 확인 (KoPatch 로그에 표시됨)
-  fetch(SERVER + "/hello?u=" + encodeURIComponent(location.href) + "&n=" + Object.keys(D).length)
-    .catch(function () {});
+  // (통로가 아직 안 붙었으면 잠시 기다렸다가 인사)
+  setTimeout(function () {
+    var B = bridge();
+    if (B) {
+      try { B(JSON.stringify({ t: "hello", u: location.href, n: Object.keys(D).length })); } catch (e) { /* 무시 */ }
+    } else {
+      fetch(SERVER + "/hello?u=" + encodeURIComponent(location.href) + "&n=" + Object.keys(D).length)
+        .catch(function () {});
+    }
+  }, 300);
 
   // ───────────── HTML 텍스트 ─────────────
   var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, CODE: 1, svg: 0 };
@@ -229,7 +274,7 @@
       (document.head || document.documentElement).appendChild(styleEl);
     }
     styleEl.appendChild(document.createTextNode(
-      '@font-face{font-family:"' + family.replace(/"/g, "") + '";src:url("' + BASE + 'ko.ttf");unicode-range:' + HANGUL + ";}\n"));
+      '@font-face{font-family:"' + family.replace(/"/g, "") + '";src:url("' + (DATA.fontData || (BASE + 'ko.ttf')) + '");unicode-range:' + HANGUL + ";}\n"));
   }
 
   function addKoreanFaces() {

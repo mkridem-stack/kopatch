@@ -449,8 +449,9 @@ class App(tk.Tk):
             self.server.missed_path = p.work / "missed.json"
             if font:
                 self.server.files["/kopatch/ko.ttf"] = (font.read_bytes(), "font/ttf")
-            proc = p.handler.launch(p.cache.all(), p.settings.port, font,
-                                    log=lambda m: self.events.put(("log", m)))
+            srv = self.server
+            proc = p.handler.launch(p.cache.all(), srv.translate_texts, font,
+                                    log=lambda m: self.events.put(("log", m)), missed_fn=srv.add_missed)
             return (f"게임을 실행했습니다 (PID {proc.pid}).\n"
                     "게임하는 동안 KoPatch 를 켜 두세요. 처음 보는 문장도 바로 번역되어 저장됩니다.")
         self._run_bg("한글로 게임 실행", job)

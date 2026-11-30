@@ -107,6 +107,15 @@ class TranslationServer:
         threading.Thread(target=self._worker, daemon=True).start()
         self.on_event("start", f"번역 서버 실행 중: http://127.0.0.1:{self.port}")
 
+    def translate_texts(self, texts: list[str], timeout: float = 600) -> list[str]:
+        """HTTP 없이 바로 번역 (CDP 통로용). 다른 요청과 함께 묶여서 번역된다."""
+        futs = []
+        for t in texts:
+            fut: Future = Future()
+            self.q.put((t, fut))
+            futs.append(fut)
+        return [f.result(timeout=timeout) for f in futs]
+
     def add_missed(self, keys: list) -> None:
         with self._missed_lock:
             path = self.missed_path
