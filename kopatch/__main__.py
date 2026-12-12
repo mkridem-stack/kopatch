@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "unity":
         from .server import TranslationServer
         h.install()
-        h.configure(port=s.port, src_lang=s.src_lang)
+        h.configure(port=s.port, src_lang=s.src_lang, tmp_mode=s.unity_tmp_mode)
         tr = proj.make_translator()
         srv = TranslationServer(tr, s.port, on_event=lambda k, m: print(m))
         srv.start()

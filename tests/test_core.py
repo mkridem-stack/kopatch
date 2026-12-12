@@ -538,3 +538,28 @@ class ApiKeyTest(unittest.TestCase):
         with self.assertRaises(BackendError) as cm:
             make_backend("gemini", "ㅁㅑzaSyABC")
         self.assertIn("1번째 글자", str(cm.exception))
+
+
+class UnityFontTest(unittest.TestCase):
+    def test_tmp_font_modes_and_version(self):
+        tmp = Path(tempfile.mkdtemp())
+        g = tmp / "Neon"
+        (g / "Neon_Data" / "Managed").mkdir(parents=True)
+        (g / "Neon_Data" / "globalgamemanagers").write_bytes(b"\0" * 20 + b"6000.0.32f1\0" + b"\0" * 100)
+        (g / "Neon.exe").write_bytes(b"MZ")
+        h = detect_engine(g)
+        self.assertEqual(h.unity_version, "6000.0.32f1")
+        cfg = h.configure(port=18799).read_text()
+        self.assertIn("FallbackFontTextMeshPro=Malgun Gothic", cfg)
+        self.assertIn("OverrideFontTextMeshPro=\n", cfg)
+        cfg = h.configure(port=18799, tmp_mode="override").read_text()
+        self.assertIn("OverrideFontTextMeshPro=Malgun Gothic", cfg)
+        self.assertIn("FallbackFontTextMeshPro=\n", cfg)
+        self.assertEqual(cfg.count("OverrideFontTextMeshPro="), 1)   # 덮어쓰기, 중복 없음
+        (g / "BepInEx" / "LogOutput.log").write_text(
+            "[Info   :   BepInEx] Loading [XUnity Auto Translator 5.6.4]\n[Info:XUnity] other\n"
+            "[Warning:XUnity.AutoTranslator] TextMesh Pro does not expose a compatible runtime font creation method.\n")
+        log = h.font_log()
+        self.assertIn("5.6.4", log)
+        self.assertIn("font creation", log)
+        shutil.rmtree(tmp)

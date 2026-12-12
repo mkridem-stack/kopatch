@@ -25,6 +25,7 @@ GH_API = "https://api.github.com/repos/{}/releases"
 XUNITY_REPO = "bbepis/XUnity.AutoTranslator"
 BEPINEX_REPO = "BepInEx/BepInEx"
 DEFAULT_PORT = 18765
+SYSTEM_KO_FONT = "Malgun Gothic"   # 윈도우 기본 한글 폰트 (맑은 고딕)
 
 
 def _escape_xunity(s: str) -> str:
@@ -142,13 +143,27 @@ class UnityHandler(EngineHandler):
     def _unity_version(self) -> str:
         if not self.data_dir:
             return ""
-        for name in ("globalgamemanagers", "data.unity3d", "mainData"):
+        pat = re.compile(rb"(?<![\d.])(?:20\d\d|6000|[45])\.\d+\.\d+[abfp]\d+")
+        for name in ("globalgamemanagers", "data.unity3d", "mainData", "level0"):
             p = self.data_dir / name
             if p.exists():
                 with p.open("rb") as f:
-                    m = re.search(rb"(20\d\d|[56])\.\d+\.\d+[abfp]\d+", f.read(4096))
+                    m = pat.search(f.read(65536))
                 if m:
                     return m.group(0).decode()
+        player = self.game_dir / "UnityPlayer.dll"
+        if player.exists():
+            try:
+                with player.open("rb") as f:
+                    while True:
+                        chunk = f.read(8 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        m = pat.search(chunk)
+                        if m:
+                            return m.group(0).decode()
+            except OSError:
+                pass
         return ""
 
     @property
@@ -203,15 +218,20 @@ class UnityHandler(EngineHandler):
                 name, url = self._release_asset(BEPINEX_REPO, rf"^BepInEx_(win_)?{arch}_5\.[\d.]+\.zip$")
             log(f"BepInEx 다운로드: {name}")
             self._extract_zip(http_request(url, timeout=300))
-        if not self.installed:
-            pat = r"^XUnity\.AutoTranslator-BepInEx-IL2CPP-[\d.]+\.zip$" if self.il2cpp \
-                else r"^XUnity\.AutoTranslator-BepInEx-[\d.]+\.zip$"
-            name, url = self._release_asset(XUNITY_REPO, pat)
-            log(f"XUnity.AutoTranslator 다운로드: {name}")
-            self._extract_zip(http_request(url, timeout=300))
+        # XUnity 는 매번 최신 버전으로 덮어씀 (설정/번역 파일은 유지됨).
+        # TextMeshPro 한글 폰트(윈도우 폰트 이름 사용)는 5.6.2+, 오래된 TMP 는 5.6.4+ 에서 지원.
+        pat = r"^XUnity\.AutoTranslator-BepInEx-IL2CPP-[\d.]+\.zip$" if self.il2cpp \
+            else r"^XUnity\.AutoTranslator-BepInEx-[\d.]+\.zip$"
+        name, url = self._release_asset(XUNITY_REPO, pat)
+        log(f"XUnity.AutoTranslator {'업데이트' if self.installed else '다운로드'}: {name}")
+        self._extract_zip(http_request(url, timeout=300))
 
     def configure(self, port: int = DEFAULT_PORT, src_lang: str = "en", tmp_font_bundle: Path | None = None,
-                  use_server: bool = True) -> Path:
+                  use_server: bool = True, tmp_mode: str = "fallback", system_font: str = SYSTEM_KO_FONT) -> Path:
+        """tmp_mode: TextMeshPro 글자에 한글 폰트를 넣는 방식
+             fallback — 원래 폰트는 그대로, 없는 글자(한글)만 윈도우 한글 폰트로  (화면 보존, 기본)
+             override — TextMeshPro 글자 폰트를 윈도우 한글 폰트로 교체          (네모(□)가 남을 때)
+        """
         cfg_dir = self.bep / "config"
         cfg_dir.mkdir(parents=True, exist_ok=True)
         cfg = cfg_dir / "AutoTranslatorConfig.ini"
@@ -221,11 +241,18 @@ class UnityHandler(EngineHandler):
             "EnableUIResizing": "True",          # 한글이 길어지면 글자 크기 자동 조정
             "IgnoreWhitespaceInDialogue": "False",
         }
+        font_value = system_font
         if tmp_font_bundle:
             dst = self.game_dir / "BepInEx" / "kopatch_fonts" / Path(tmp_font_bundle).name
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(Path(tmp_font_bundle).read_bytes())
-            behaviour["FallbackFontTextMeshPro"] = dst.relative_to(self.game_dir).as_posix()
+            font_value = dst.relative_to(self.game_dir).as_posix()
+        if tmp_mode == "override":
+            behaviour["OverrideFontTextMeshPro"] = font_value
+            behaviour["FallbackFontTextMeshPro"] = ""
+        else:
+            behaviour["FallbackFontTextMeshPro"] = font_value
+            behaviour["OverrideFontTextMeshPro"] = ""
         values = {
             "Service": {"Endpoint": "CustomTranslate" if use_server else "", "FallbackEndpoint": ""},
             "General": {"Language": "ko", "FromLanguage": src_lang},
@@ -234,6 +261,20 @@ class UnityHandler(EngineHandler):
         }
         cfg.write_text(update_ini(old, values), encoding="utf-8")
         return cfg
+
+    def font_log(self, limit: int = 40) -> str:
+        """BepInEx 로그에서 폰트 관련 기록만 (게임을 한 번 실행한 뒤)."""
+        logf = self.bep / "LogOutput.log"
+        if not logf.exists():
+            return "BepInEx 로그가 없습니다. 게임을 한 번 실행했다가 끈 뒤 다시 확인하세요."
+        lines = logf.read_text(encoding="utf-8", errors="replace").splitlines()
+        keys = ("font", "textmesh", "tmp_", "autotranslator] loaded", "xunity")
+        hits = [l for l in lines if any(k in l.lower() for k in keys)]
+        version = next((l for l in lines if "XUnity.AutoTranslator" in l and "Loading" in l), "")
+        out = hits[-limit:]
+        if version and version not in out:
+            out.insert(0, version)
+        return "\n".join(out) if out else "로그에 폰트 관련 기록이 없습니다."
 
     # ───────────────────────── 번역 파일 연동 ─────────────────────────
     def collected(self) -> dict[str, str]:

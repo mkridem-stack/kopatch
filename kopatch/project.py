@@ -28,6 +28,7 @@ class Settings:
     src_lang: str = "en"
     font: str = "nanumgothic"
     port: int = 18765
+    unity_tmp_mode: str = "fallback"   # Unity TextMeshPro 한글 폰트: fallback(원래 폰트 유지) / override(교체)
     live_fast: bool = True   # 게임 중 실시간 번역은 빠른 Google 로 (AI 엔진은 느리고 분당 요청 제한이 있음)
     games: list = field(default_factory=list)   # 직접 추가한 게임 폴더 (스팀 외)
 

@@ -347,6 +347,9 @@ class App(tk.Tk):
             self._set_actions([
                 ("① 번역 모드 설치", self.unity_install, True),
                 ("② 번역 서버 시작/중지", self.toggle_server, True),
+                ("□ 글자 깨짐 해결" if self.settings.unity_tmp_mode == "fallback" else "원래 폰트로 되돌리기",
+                 self.unity_font_mode, False),
+                ("폰트 로그 확인", self.unity_font_log, False),
                 ("검수 번역 반영", self.unity_apply, False),
                 ("배포용 패치 만들기", self.unity_export, False),
                 ("용어집 편집", self.edit_glossary, False),
@@ -454,7 +457,8 @@ class App(tk.Tk):
 
         def job():
             p.handler.install(log=lambda m: self.events.put(("log", m)))
-            p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
+            p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang,
+                                tmp_mode=p.settings.unity_tmp_mode)
             return ("설치 완료. 이제 '② 번역 서버 시작'을 누르고 스팀에서 게임을 실행하세요.\n"
                     "처음 보는 문장은 번역에 잠깐 시간이 걸리고, 한 번 번역된 문장은 즉시 표시됩니다.")
         self._run_bg("Unity 번역 모드 설치", job)
@@ -469,7 +473,8 @@ class App(tk.Tk):
             p = self.project
             p.settings = self._collect_settings()
             if hasattr(p.handler, "configure"):
-                p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang)
+                p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang,
+                                tmp_mode=p.settings.unity_tmp_mode)
             tr = p.make_translator(live=True)
             self.server = TranslationServer(tr, p.settings.port, on_event=lambda k, m: self.events.put(("log", m)))
             self.server.missed_path = p.work / "missed.json"
@@ -506,6 +511,34 @@ class App(tk.Tk):
             return (f"게임을 실행했습니다 (PID {proc.pid}).\n"
                     "게임하는 동안 KoPatch 를 켜 두세요. 처음 보는 문장도 바로 번역되어 저장됩니다.")
         self._run_bg("한글로 게임 실행", job)
+
+    def unity_font_mode(self):
+        p = self.project
+        s = self._collect_settings()
+        if s.unity_tmp_mode == "fallback":
+            if not messagebox.askyesno(
+                    "글자 깨짐 해결",
+                    "한글이 네모(□)로 보이는 TextMeshPro 글자의 폰트를 '맑은 고딕'으로 교체합니다.\n\n"
+                    "• 한글은 확실히 보이지만, 그 글자들의 영문/숫자 모양도 맑은 고딕으로 바뀝니다\n"
+                    "• 언제든 '원래 폰트로 되돌리기'로 돌아올 수 있습니다\n\n"
+                    "적용 후 게임을 다시 실행하세요. 진행할까요?"):
+                return
+            s.unity_tmp_mode = "override"
+        else:
+            s.unity_tmp_mode = "fallback"
+        s.save()
+        p.handler.configure(port=s.port, src_lang=s.src_lang, tmp_mode=s.unity_tmp_mode)
+        self._log("폰트 방식: " + ("교체 (맑은 고딕)" if s.unity_tmp_mode == "override"
+                                  else "대체 (원래 폰트 유지, 한글만 맑은 고딕)") + " — 게임을 다시 실행하세요.")
+        self._on_select()
+
+    def unity_font_log(self):
+        text = self.project.handler.font_log()
+        self._log("── Unity 폰트 로그 ──\n" + text)
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        messagebox.showinfo("폰트 로그", "로그 창에 표시하고 클립보드에도 복사했습니다.\n"
+                                       "문제가 계속되면 붙여넣기(Ctrl+V)로 보내주세요.")
 
     def unity_apply(self):
         p = self.project
