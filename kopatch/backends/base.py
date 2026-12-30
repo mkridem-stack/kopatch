@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +30,25 @@ class BatchContext:
 
 class BackendError(RuntimeError):
     pass
+
+
+class TransientError(BackendError):
+    """요청 제한/서버 오류/네트워크 문제로 재시도 끝에 실패 (문장 자체 문제 아님 → 쪼개서 다시 보내지 않음)."""
+
+
+class QuotaExceeded(BackendError):
+    """무료 사용량(하루 한도 등) 소진 — 오늘은 더 보내도 소용없음."""
+
+
+def _retry_delay(detail: str) -> float | None:
+    """Gemini 등은 429 응답 본문에 기다릴 시간을 알려준다: "retryDelay": "34s"."""
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', detail)
+    return float(m.group(1)) if m else None
+
+
+def _is_daily_quota(detail: str) -> bool:
+    d = detail.lower()
+    return "perday" in d or "per day" in d or "daily" in d
 
 
 class Backend:
@@ -73,19 +93,24 @@ def http_request(url: str, data: dict | bytes | None = None, headers: dict | Non
                 return resp.read()
         except urllib.error.HTTPError as e:
             last = e
-            detail = e.read()[:500].decode("utf-8", "replace")
+            detail = e.read()[:6000].decode("utf-8", "replace")
+            if e.code == 429 and _is_daily_quota(detail):
+                raise QuotaExceeded("무료 하루 사용량을 모두 썼습니다 (내일 다시 사용 가능).") from e
             if e.code in (429, 500, 502, 503, 504) and attempt < retries:
                 retry_after = e.headers.get("Retry-After")
-                time.sleep(float(retry_after) if retry_after and retry_after.isdigit() else delay)
-                delay *= 2
+                wait = _retry_delay(detail) or (float(retry_after) if retry_after and retry_after.isdigit() else delay)
+                time.sleep(min(wait + 1, 120))
+                delay = min(delay * 2, 60)
                 continue
             if e.code in (401, 403):
-                raise BackendError(f"인증 실패 (HTTP {e.code}). API 키를 확인하세요. {detail}") from e
-            raise BackendError(f"HTTP {e.code}: {detail}") from e
+                raise BackendError(f"인증 실패 (HTTP {e.code}). API 키를 확인하세요. {detail[:300]}") from e
+            if e.code in (429, 500, 502, 503, 504):
+                raise TransientError(f"HTTP {e.code} (재시도 후 실패): {detail[:200]}") from e
+            raise BackendError(f"HTTP {e.code}: {detail[:300]}") from e
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             last = e
             if attempt < retries:
                 time.sleep(delay)
                 delay *= 2
                 continue
-    raise BackendError(f"네트워크 오류: {last}")
+    raise TransientError(f"네트워크 오류: {last}")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 
 from .base import Backend, BatchContext, BatchItem, BackendError, http_request
 
@@ -21,7 +22,8 @@ PRESETS = {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-2.5-flash",
         "needs_key": True,
-        "batch_size": 40,
+        "batch_size": 100,      # 요청 횟수를 줄여 무료 티어 분당 제한에 덜 걸리게
+        "min_interval": 4.5,    # 요청 사이 최소 간격(초) — 분당 약 13회 이하
     },
     "ollama": {
         "label": "Ollama (내 PC AI, 완전 무료·오프라인, 그래픽카드 권장)",
@@ -80,6 +82,8 @@ class LLMBackend(Backend):
         self.model = model or p["model"]
         self.key = api_key
         self.batch_size = p["batch_size"]
+        self.min_interval = p.get("min_interval", 0.0)
+        self._last_call = 0.0
         self.temperature = temperature
         if p["needs_key"] and not api_key and preset != "custom":
             raise BackendError(f"{p['label']} 은(는) API 키가 필요합니다.")
@@ -125,6 +129,10 @@ class LLMBackend(Backend):
         return False
 
     def translate_batch(self, items: list[BatchItem], ctx: BatchContext) -> list[str]:
+        wait = self._last_call + self.min_interval - time.time()
+        if wait > 0:
+            time.sleep(wait)   # 제한에 걸린 뒤 기다리는 것보다, 미리 속도를 맞추는 편이 훨씬 빠르다
+        self._last_call = time.time()
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         body = {
             "model": self.model,

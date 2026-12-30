@@ -71,7 +71,9 @@
   // 사전에 없다고 확인된 문장 → 번역 요청에 쓸 key (캔버스는 매 프레임 다시 그리므로 재검색 방지)
   var MISS = new Map();
 
+  var lastKey = null;   // 방금 번역에 쓴 사전 key (숫자 틀이면 틀 key)
   function lookup(core) {
+    lastKey = core;
     var mk = MISS.get(core);
     if (mk !== undefined) { ask(mk); return null; }   // ask 는 재시도 시각 전이면 아무것도 안 함
     var v = variant(core);
@@ -81,6 +83,7 @@
       key = core.replace(NUM, function (m) { nums.push(m); return "\u27e8" + (nums.length - 1) + "\u27e9"; });
       var tv = T[key];
       if (tv != null) {
+        lastKey = key;
         return tv.replace(/\u27e8(\d+)\u27e9/g, function (_, i) { return nums[+i] != null ? nums[+i] : ""; });
       }
     }
@@ -97,6 +100,7 @@
     if (!m[2]) return null;
     var r = lookup(m[2]);
     if (r == null) return null;
+    noteSeen(lastKey || m[2]);
     var out = m[1] + r + m[3];
     OUT.add(out);
     return out;
@@ -182,6 +186,21 @@
       .catch(function () { retryLater(key); })
       .then(function () { inflight--; pump(); });
   }
+
+  // 화면에 실제로 나온 문장 기록 → '번역 준비'/'다시 번역' 때 가장 먼저 처리 (AI 사용량 절약)
+  var seenSent = new Set(), seenBuf = [];
+  function noteSeen(key) {
+    if (seenSent.has(key) || seenSent.size > 30000) return;
+    seenSent.add(key);
+    seenBuf.push(key);
+  }
+  setInterval(function () {
+    if (!seenBuf.length) return;
+    var keys = seenBuf; seenBuf = [];
+    var B = bridge();
+    if (B) { try { B(JSON.stringify({ t: "seen", keys: keys })); } catch (e) { /* 무시 */ } return; }
+    fetch(SERVER + "/seen", { method: "POST", body: JSON.stringify(keys) }).catch(function () {});
+  }, 5000);
 
   // 번역 못 한 문장을 KoPatch 에 알려 둠 → 다음 '번역 준비' 때 함께 번역
   function noteMissed(key) {

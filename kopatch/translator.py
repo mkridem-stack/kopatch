@@ -9,6 +9,7 @@ from typing import Callable, Iterable
 
 from . import textutil as tu
 from .backends import Backend, BackendError, BatchContext, BatchItem
+from .backends.base import QuotaExceeded, TransientError
 from .cache import TranslationCache
 from .glossary import Glossary
 
@@ -23,12 +24,17 @@ class Entry:
     kind: str = "dialogue"
     speaker: str = ""
     max_units: int = 0
+    priority: int = 5       # 작을수록 먼저 번역 (0: 화면에 실제로 나온 문장)
 
 
 class Translator:
     def __init__(self, backend: Backend, cache: TranslationCache, glossary: Glossary,
-                 src_lang: str = "en", patterns: Iterable[str] = (), upgrade: bool = False):
+                 src_lang: str = "en", patterns: Iterable[str] = (), upgrade: bool = False,
+                 fallback: Backend | None = None):
         self.backend = backend
+        # 무료 사용량이 바닥나면 나머지를 이어서 번역할 엔진 (예: Google). 나중에 '다시 번역'으로 교체 가능.
+        self.fallback = fallback
+        self.quota_hit = ""
         # upgrade=True: 다른 엔진으로 번역해 둔 문장을 지금 엔진으로 다시 번역 (사람이 고친 번역은 제외)
         self.upgrade = upgrade
         self.upgraded = 0
@@ -66,6 +72,7 @@ class Translator:
                     old[e.id] = hit[0]   # 다시 번역에 실패하면 기존 번역 유지
                 todo.append(e)
 
+        todo.sort(key=lambda e: e.priority)   # 화면에 나온 문장 → 데이터 파일 → 코드 속 문장 순
         total, done = len(todo), 0
         if progress:
             progress(0, total)
@@ -74,7 +81,16 @@ class Translator:
             if self.stop_event.is_set():
                 break
             chunk = todo[start:start + bs]
-            results = self._translate_chunk(chunk)
+            try:
+                results = self._translate_chunk(chunk)
+            except QuotaExceeded as qe:
+                self.quota_hit = str(qe)
+                if self.fallback is None:
+                    log.warning("%s 번역을 멈춥니다.", qe)
+                    break
+                log.warning("%s 나머지는 %s 로 이어서 번역합니다.", qe, self.fallback.label)
+                self.backend, self.fallback = self.fallback, None
+                results = self._translate_chunk(chunk)
             for e, ko in zip(chunk, results):
                 if ko:
                     out[e.id] = ko
@@ -123,11 +139,17 @@ class Translator:
         items = [BatchItem(m.text, e.kind, e.speaker, e.max_units) for m, e in zip(masks, chunk)]
         try:
             raw = self.backend.translate_batch(items, self._ctx([e.text for e in chunk]))
+        except QuotaExceeded:
+            raise
+        except TransientError as err:
+            # 요청 제한/네트워크 문제: 쪼개 보내면 요청만 늘어나므로 이번 묶음은 건너뜀 (다음 실행 때 재시도)
+            log.warning("번역 묶음 건너뜀 (%d문장): %s", len(chunk), err)
+            return [""] * len(chunk)
         except BackendError as err:
             if len(chunk) == 1:
                 log.warning("번역 실패: %s (%s)", chunk[0].text[:60], err)
                 return [""]
-            mid = len(chunk) // 2
+            mid = len(chunk) // 2   # 응답 형식 문제일 수 있으니 반으로 나눠 다시
             return self._translate_chunk(chunk[:mid]) + self._translate_chunk(chunk[mid:])
 
         results = []

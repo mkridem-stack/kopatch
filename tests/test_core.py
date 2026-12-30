@@ -563,3 +563,70 @@ class UnityFontTest(unittest.TestCase):
         self.assertIn("5.6.4", log)
         self.assertIn("font creation", log)
         shutil.rmtree(tmp)
+
+
+class RateLimitTest(unittest.TestCase):
+    def test_quota_fallback_no_split_priority(self):
+        from kopatch.backends.base import QuotaExceeded, TransientError, _is_daily_quota, _retry_delay
+        self.assertEqual(_retry_delay('{"error":{"details":[{"retryDelay": "34s"}]}}'), 34.0)
+        self.assertTrue(_is_daily_quota('"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"'))
+        self.assertFalse(_is_daily_quota('"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"'))
+        tmp = Path(tempfile.mkdtemp())
+        cache = TranslationCache(tmp / "c.sqlite")
+        order = []
+
+        class AI(FakeBackend):
+            name = "gemini"
+            is_llm = True
+            batch_size = 2
+            calls = 0
+
+            def translate_batch(self, items, ctx):
+                AI.calls += 1
+                order.extend(it.text for it in items)
+                if AI.calls == 2:
+                    raise TransientError("HTTP 429 (재시도 후 실패)")
+                if AI.calls >= 3:
+                    raise QuotaExceeded("무료 하루 사용량을 모두 썼습니다.")
+                return ["AI:" + it.text for it in items]
+
+        class G(FakeBackend):
+            name = "google"
+            label = "Google"
+
+            def translate_batch(self, items, ctx):
+                return ["G:" + it.text for it in items]
+        es = [Entry(f"e{i}", f"Line number {chr(65 + i)} here", "ui", priority=p)
+              for i, p in enumerate([2, 2, 1, 1, 0, 0, 2])]
+        tr = Translator(AI(), cache, Glossary(), fallback=G())
+        res = tr.translate(es)
+        self.assertEqual(order[:2], ["Line number E here", "Line number F here"])   # 화면에 나온 문장(0) 먼저
+        self.assertEqual(res["e4"], "AI:Line number E here")
+        self.assertNotIn("e2", res)          # 일시 오류 묶음: 쪼개지 않고 건너뜀 (호출 1번)
+        self.assertEqual(AI.calls, 3)        # 쪼개서 재요청하지 않음 → 호출 수 폭증 없음
+        self.assertTrue(tr.quota_hit)
+        self.assertEqual(res["e0"], "G:Line number A here")    # 하루 한도 이후 Google 로 마무리
+        self.assertEqual(res["e6"], "G:Line number G here")
+        self.assertEqual(cache.get_entry("Line number A here", "ui")[1], "google")   # 나중에 '다시 번역' 대상
+        cache.close()
+        shutil.rmtree(tmp)
+
+    def test_dev_filter_and_extract_priority(self):
+        from kopatch.engines.electron import looks_dev, strings_from_js
+        for dev in ("%s: Function components do not support contextType.", "Animation key already exists: ",
+                    "CCW", "' + childTag + '"):
+            self.assertTrue(looks_dev(dev) or dev not in set(strings_from_js(f'x="{dev}"')), dev)
+        for game in ("Show me around", "I'll figure it out", "Train a new model", "click to continue", "OK", "Start"):
+            self.assertFalse(looks_dev(game), game)
+        js = "/* it's a comment, don't extract */ var a='Show me around'; // won't\nvar b=\"Hire Researcher\";"
+        self.assertEqual(sorted(strings_from_js(js)), ["Hire Researcher", "Show me around"])
+        tmp = Path(tempfile.mkdtemp())
+        g = make_electron_game(tmp / "game")
+        h = detect_engine(g)
+        h.work.mkdir(parents=True, exist_ok=True)
+        (h.work / "seen.json").write_text(json.dumps(["Hire Researcher"]))
+        pr = {e.text: e.priority for e in h.extract()}
+        self.assertEqual(pr["Hire Researcher"], 0)    # 화면에 나온 문장
+        self.assertEqual(pr["Funding Round"], 1)      # 게임 데이터(JSON)
+        self.assertEqual(pr["Your lab has grown!"], 2)  # 코드 속 문장
+        shutil.rmtree(tmp)

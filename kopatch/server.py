@@ -85,9 +85,10 @@ class TranslationServer:
                 u = urllib.parse.urlparse(self.path)
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(min(n, 20_000_000)) if n else b""
-                if u.path == "/missed" and server.missed_path is not None:
+                if u.path in ("/missed", "/seen") and server.missed_path is not None:
                     try:
-                        server.add_missed(json.loads(body.decode("utf-8")))
+                        keys = json.loads(body.decode("utf-8"))
+                        (server.add_missed if u.path == "/missed" else server.add_seen)(keys)
                     except (ValueError, OSError) as e:
                         log.warning("missed 저장 실패: %s", e)
                     return self._send(200, "ok")
@@ -116,9 +117,16 @@ class TranslationServer:
             futs.append(fut)
         return [f.result(timeout=timeout) for f in futs]
 
+    def add_seen(self, keys: list) -> None:
+        if self.missed_path is not None:
+            self._add_to(self.missed_path.with_name("seen.json"), keys)
+
     def add_missed(self, keys: list) -> None:
+        if self.missed_path is not None:
+            self._add_to(self.missed_path, keys)
+
+    def _add_to(self, path, keys: list) -> None:
         with self._missed_lock:
-            path = self.missed_path
             have = set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
             new = {k for k in keys if isinstance(k, str) and k.strip()} - have
             if new:

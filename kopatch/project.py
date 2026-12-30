@@ -70,7 +70,7 @@ class Project:
             self._cache = TranslationCache(self.work / "cache.sqlite")
         return self._cache
 
-    def make_translator(self, live: bool = False, upgrade: bool = False) -> Translator:
+    def make_translator(self, live: bool = False, upgrade: bool = False, assign: bool = True) -> Translator:
         """live=True: 게임 중 실시간 번역용 (설정에 따라 빠른 Google 사용)."""
         s = self.settings
         name = s.backend
@@ -78,9 +78,15 @@ class Project:
             name = "google"
         backend = make_backend(name, s.api_key, s.model, s.base_url)
         glossary = Glossary.load(self.glossary_path)
-        self.translator = Translator(backend, self.cache, glossary, s.src_lang, self.handler.patterns,
-                                     upgrade=upgrade)
-        return self.translator
+        fallback = None
+        if backend.is_llm and name != "google":
+            from .backends import GoogleBackend
+            fallback = GoogleBackend()   # AI 무료 사용량이 바닥나면 나머지는 Google 로 (나중에 '다시 번역')
+        tr = Translator(backend, self.cache, glossary, s.src_lang, self.handler.patterns,
+                        upgrade=upgrade, fallback=fallback)
+        if assign:   # 실시간 번역기는 assign=False: 진행 중인 '번역 준비'의 중지 버튼 대상이 바뀌지 않도록
+            self.translator = tr
+        return tr
 
     def translate_all(self, progress: Callable[[str, int, int], None] | None = None,
                       upgrade: bool = False) -> dict[str, str]:

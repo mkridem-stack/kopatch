@@ -39,7 +39,7 @@ MAX_STRINGS = 20000
 NUM = re.compile(r"\d+(?:[.,]\d+)*")
 
 _JS_STR = re.compile(r'"((?:[^"\\\n]|\\.){2,400})"|\'((?:[^\'\\\n]|\\.){2,400})\'|`((?:[^`\\$]|\\.){2,400})`')
-_CODEY = re.compile(r"=>|&&|\|\||\bfunction\b|\breturn\b|\bvar\b|\bconst\b|\blet\b|\bnew \w|\w\(|\)\s*\{|;\s*$|^\s*[.#][\w-]+|"
+_CODEY = re.compile(r"=>|&&|\|\||\bfunction\b|\breturn\b|\bvar\b|\bconst\b|\blet\b|\bnew [A-Z]\w*\(|\w\(|\)\s*\{|;\s*$|^\s*[.#][\w-]+|"
                     r"\d+(?:px|em|rem|vh|vw|ms|deg)\b|rgba?\(|://|^[\w/.-]+\.(?:png|jpe?g|gif|webp|svg|json|js|css|mp3|ogg|wav|"
                     r"m4a|ttf|otf|woff2?|html?|atlas|fnt)$|\\[a-z]|^\s*$")
 _ESC = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)")
@@ -70,7 +70,7 @@ def looks_human(s: str) -> bool:
     words = core.split()
     if len(words) == 1:
         # 한 단어는 'Start', 'Settings', 'Research!' 같은 대문자로 시작하는 일반 단어만
-        return bool(re.fullmatch(r"[A-Z][a-z]{2,}[!?.:]?|[A-Z]{2,4}|[A-Z][a-z]+'s", words[0])) and \
+        return bool(re.fullmatch(r"[A-Z][a-z]{2,}[!?.:]?|[A-Z]{2,10}|[A-Z][a-z]+'s", words[0])) and \
             not re.search(r"[a-z][A-Z]", words[0])
     # CSS 클래스 목록 (tailwind 등): 소문자 토큰 + '-' ':' '/'
     if all(re.fullmatch(r"[a-z0-9:/.\-!]+", w) for w in words) and any(re.search(r"[-:/]", w) for w in words):
@@ -79,6 +79,48 @@ def looks_human(s: str) -> bool:
     if sum(1 for w in words if re.search(r"[a-z][A-Z]|_|\.\w", w)) > len(words) / 3:
         return False
     return True
+
+
+# 라이브러리/개발자용 문구에 자주 나오는 말 (게임 화면에는 거의 안 나옴). JS 코드에서 뽑은 문장에만 적용.
+# 잘못 걸러진 게임 문장은 화면에 나올 때 실시간 번역 + missed.json 에 기록되므로 손해가 작다.
+_DEV_WORDS = re.compile(
+    r"%[sdifoO]|`|\b(?:props?|propTypes|component(?:s|Did\w*|Will\w*)?|hydrat\w*|fiber|react\w*|"
+    r"webgl\d?|gl_\w+|shaders?|uniforms?|vertex|vertices|framebuffers?|polyfill\w*|deprecat\w*|undefined|null|"
+    r"NaN|callbacks?|promises?|async|await|instanceof|typeof|prototype|constructor|arguments?|parameters?|"
+    r"invalid|unsupported|not supported|is not a function|expected|must be an?|did you mean|dev ?tools|"
+    r"failed to|unable to|cannot|can't find|could not|infinite loop|stack|context|provider|listeners?|"
+    r"handlers?|re-?render\w*|render(?:ing|ed|er)?|mount\w*|unmount\w*|use[A-Z]\w+|hooks?|suspen\w+|"
+    r"boundar\w+|refs?|DOM|nodes?|element type|attributes?|codec|mime|blob|buffers?|workers?|threads?|"
+    r"decod\w+|encod\w+|json|xml|https?|urls?|uri|cors|fetch|XMLHttpRequest|localStorage|sessionStorage|"
+    r"cookies?|browsers?|firefox|chrome|safari|webkit|iOS|android|pixi|phaser|howler|three\.js|babylon|"
+    r"textures?|sprites? ?sheet|atlas|bitmap ?font|canvas|tween|easing|loader|cache[ds]?|scenes? manager|"
+    r"devicePixelRatio|resolution|viewport|instance|object|string|number|boolean|array|function|method|"
+    r"module|namespace|plugin|config|initiali[sz]\w*|deprecated|experimental|recursive|overflow|"
+    r"exception|assert\w*|debug\w*|verbose|warning|throw\w*|syntax|parse\w*|serializ\w*|schema|"
+    r"enum|struct|regex\w*|matrix|vector|quaternion|radians|degrees)\b",
+    re.I)
+# 대문자 한 단어 중 UI 로 흔한 것 (그 외 'CCW', 'RED' 같은 상수는 제외)
+_CAPS_UI = {"OK", "YES", "NO", "START", "QUIT", "EXIT", "BACK", "NEXT", "SAVE", "LOAD", "PLAY", "MENU",
+            "PAUSE", "RESUME", "CONTINUE", "OPTIONS", "SETTINGS", "CREDITS", "NEW", "DONE", "SKIP", "CLOSE"}
+
+
+_DEV_PHRASES = re.compile(
+    r"\b(?:bug|key code|already exists|not found|missing|skipp\w+|abort\w*|owner|child(?:ren)?|parent|API|"
+    r"releases?|whitespace|tags?|operators?|identifier|orientation|landscape|portrait|origin|frame with|"
+    r"core plugins?|mesh|blitter|composite|constraint|body part|resource|transform)\b", re.I)
+
+
+def looks_dev(s: str) -> bool:
+    """JS 코드 속 문자열 중 라이브러리/개발자용 문구로 보이는 것."""
+    st = s.strip()
+    if re.fullmatch(r"[A-Z]{2,10}", st):
+        return st not in _CAPS_UI
+    # 문자열 이어붙이기 파편, 코드 조각, 주석
+    if re.search(r"\s\+\s|^[+).,'\"(:;]|[+(,'\":]$|\bif \(|/\*|\*/|\n\s{2,}|\n\s*\*", s):
+        return True
+    if s != s.strip() and s.strip()[:1].islower():
+        return True   # ' already exists in Sound' 같은 앞뒤 공백 붙은 소문자 파편
+    return bool(_DEV_WORDS.search(st) or _DEV_PHRASES.search(st))
 
 
 _JS_TPL = re.compile(r"`((?:[^`\\]|\\.){4,400})`")
@@ -112,15 +154,26 @@ def template_key(raw: str) -> str | None:
     return key
 
 
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_LINE_COMMENT = re.compile(r"(?m)^[ \t]*//.*$")
+
+
+def strip_js_comments(text: str) -> str:
+    """주석 제거: 주석 속 아포스트로피(it's, don't)가 따옴표로 잘못 인식되는 것을 막는다.
+    (문자열 안의 '/*' 는 드물고, 줄 중간의 // 는 URL 일 수 있어 줄 맨 앞의 // 만 지운다)"""
+    return _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub(" ", text))
+
+
 def strings_from_js(text: str) -> Iterator[str]:
+    text = strip_js_comments(text)
     for m in _JS_STR.finditer(text):
         raw = m.group(1) or m.group(2) or m.group(3) or ""
         s = _unescape_js(raw)
-        if looks_human(s):
+        if looks_human(s) and not looks_dev(s):
             yield s
     for m in _JS_TPL.finditer(text):
         key = template_key(m.group(1))
-        if key:
+        if key and not looks_dev(key):
             yield key
 
 
@@ -236,35 +289,40 @@ class ElectronHandler(EngineHandler):
                     yield f"{d.name}/{rel}", p.read_bytes()
 
     # ───────────────────────────── 추출 ─────────────────────────────
+    def _read_list(self, name: str) -> list[str]:
+        p = self.work / name
+        try:
+            return [s for s in json.loads(p.read_text(encoding="utf-8")) if isinstance(s, str)] if p.exists() else []
+        except ValueError:
+            return []
+
     def extract(self) -> list[Entry]:
-        seen: dict[str, None] = {}
+        # 우선순위: 0 = 게임 중 화면에 실제로 나온 문장, 1 = 게임 데이터 파일(JSON/HTML), 2 = 코드 속 문장
+        seen: dict[str, int] = {}
+        for s in self._read_list("seen.json") + self._read_list("missed.json"):
+            seen.setdefault(s, 0)
         for path, data in self._iter_sources():
             text = data.decode("utf-8", errors="replace")
             low = path.lower()
             if low.endswith(".json"):
-                it = strings_from_json(text)
+                it, prio = strings_from_json(text), 1
             elif low.endswith((".html", ".htm")):
-                it = strings_from_html(text)
+                it, prio = strings_from_html(text), 1
             else:
-                it = strings_from_js(text)
+                it, prio = strings_from_js(text), 2
             for s in it:
-                seen.setdefault(s.strip(), None)
+                s = s.strip()
+                if s not in seen or seen[s] > prio:
+                    seen[s] = prio
                 if len(seen) >= MAX_STRINGS:
                     break
-        missed = self.work / "missed.json"   # 게임 중 화면에 나왔지만 번역 못 한 문장
-        if missed.exists():
-            try:
-                for s in json.loads(missed.read_text(encoding="utf-8")):
-                    seen.setdefault(s, None)
-            except ValueError:
-                pass
         if not seen:
             raise RuntimeError("게임 파일에서 번역할 문장을 찾지 못했습니다. "
                                "'실시간 번역 서버'를 켜고 게임을 실행하면 화면에 나오는 문장을 바로 번역합니다.")
         out = []
-        for s in seen:
+        for s, prio in seen.items():
             kind = "dialogue" if len(s) > 45 or re.search(r"[.!?]\s", s) else "ui"
-            out.append(Entry(s, s, kind))
+            out.append(Entry(s, s, kind, priority=prio))
         return out
 
     # ───────────────────────────── 적용 ─────────────────────────────
@@ -346,7 +404,8 @@ class ElectronHandler(EngineHandler):
 
     # ───────────────────────── 실행기 방식 (파일 수정 없음) ─────────────────────────
     def launch(self, translations: dict[str, str], translate_fn, font_path: Path | None,
-               log=print, missed_fn=None, stop: threading.Event | None = None) -> subprocess.Popen:
+               log=print, missed_fn=None, stop: threading.Event | None = None,
+               seen_fn=None) -> subprocess.Popen:
         """게임을 원격 디버깅 모드로 실행하고, 열리는 모든 창에 번역 스크립트를 넣는다.
 
         번역 요청/결과는 디버깅 통로(CDP 바인딩)로 주고받으므로 게임의 네트워크 보안 정책
@@ -377,6 +436,8 @@ class ElectronHandler(EngineHandler):
                 log(f"✔ 게임 화면에 번역 스크립트 연결됨 (사전 {msg.get('n')}문장)")
             elif kind == "missed" and missed_fn:
                 pool.submit(missed_fn, [k for k in msg.get("keys", []) if isinstance(k, str)])
+            elif kind == "seen" and seen_fn:
+                pool.submit(seen_fn, [k for k in msg.get("keys", []) if isinstance(k, str)])
             elif kind == "tr":
                 keys = [k for k in msg.get("keys", []) if isinstance(k, str)]
 

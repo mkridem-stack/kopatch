@@ -155,8 +155,12 @@ class App(tk.Tk):
         self.actions = ttk.Frame(right)
         self.actions.pack(fill="x", pady=10)
 
-        self.progress = ttk.Progressbar(right, mode="determinate")
-        self.progress.pack(fill="x")
+        pf = ttk.Frame(right)
+        pf.pack(fill="x")
+        self.progress = ttk.Progressbar(pf, mode="determinate")
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.stop_btn = ttk.Button(pf, text="중지", width=6, command=self.stop_work, state="disabled")
+        self.stop_btn.pack(side="left", padx=(6, 0))
         self.status = ttk.Label(right, text="", style="Sub.TLabel")
         self.status.pack(anchor="w")
         self.log = tk.Text(right, height=12, wrap="word", relief="flat", background="#f6f6f6")
@@ -395,6 +399,7 @@ class App(tk.Tk):
             return
         self.project.settings = self._collect_settings()
         self.busy = True
+        self.stop_btn.configure(state="normal")
         self._log(f"── {title} ──")
 
         def work():
@@ -435,11 +440,25 @@ class App(tk.Tk):
                 self.events.put(("log", f"{p.translator.upgraded}개 문장을 새 엔진으로 다시 번역했습니다."))
             self.events.put(("log", "게임 파일에 적용 중… (원본은 자동 백업됨)"))
             msg = p.apply(tr)
-            failed = len(p.translator.failed) if p.translator else 0
-            if failed:
+            t = p.translator
+            if t and t.stop_event.is_set():
+                msg = ("중지했습니다. 지금까지 번역된 문장은 저장되어 바로 쓸 수 있습니다.\n"
+                       "나머지는 게임 중 실시간 번역으로 처리되고, 다시 누르면 이어서 번역합니다.\n\n" + msg)
+            if t and t.quota_hit:
+                msg += (f"\n※ {t.quota_hit} 그 뒤 문장은 Google 번역으로 마무리했습니다.\n"
+                        "   내일 [선택한 엔진으로 다시 번역]을 누르면 AI 번역으로 바뀝니다.")
+            failed = len(t.failed) if t else 0
+            if failed and not (t and t.stop_event.is_set()):
                 msg += f"\n※ {failed}개 문장은 번역에 실패해 원문으로 남았습니다. 다시 누르면 그 부분만 재시도합니다."
             return msg + "\n\n이제 게임을 실행해 보세요!"
         self._run_bg("한글패치", job)
+
+    def stop_work(self):
+        t = self.project.translator if self.project else None
+        if t:
+            t.stop_event.set()
+            self._log("중지 요청됨 — 지금 번역 중인 묶음이 끝나면 멈춥니다.")
+        self.stop_btn.configure(state="disabled")
 
     def restore(self):
         if not messagebox.askyesno("원상 복구", "한글패치를 제거하고 원래 파일로 되돌릴까요?\n(번역 기록은 남아 있어 다시 적용할 때 빠릅니다)"):
@@ -475,7 +494,7 @@ class App(tk.Tk):
             if hasattr(p.handler, "configure"):
                 p.handler.configure(port=p.settings.port, src_lang=p.settings.src_lang,
                                 tmp_mode=p.settings.unity_tmp_mode)
-            tr = p.make_translator(live=True)
+            tr = p.make_translator(live=True, assign=False)
             self.server = TranslationServer(tr, p.settings.port, on_event=lambda k, m: self.events.put(("log", m)))
             self.server.missed_path = p.work / "missed.json"
             self.server.start()
@@ -498,7 +517,7 @@ class App(tk.Tk):
                 except Exception as e:  # noqa: BLE001
                     self.events.put(("log", f"폰트 다운로드 실패 — 윈도우 기본 한글 폰트를 사용합니다 ({e})"))
             if self.server is None:
-                tr = p.make_translator(live=True)
+                tr = p.make_translator(live=True, assign=False)
                 self.server = TranslationServer(tr, p.settings.port,
                                                 on_event=lambda k, m: self.events.put(("log", m)))
                 self.server.start()
@@ -507,10 +526,21 @@ class App(tk.Tk):
                 self.server.files["/kopatch/ko.ttf"] = (font.read_bytes(), "font/ttf")
             srv = self.server
             proc = p.handler.launch(p.cache.all(), srv.translate_texts, font,
-                                    log=lambda m: self.events.put(("log", m)), missed_fn=srv.add_missed)
+                                    log=lambda m: self.events.put(("log", m)), missed_fn=srv.add_missed,
+                                    seen_fn=srv.add_seen)
             return (f"게임을 실행했습니다 (PID {proc.pid}).\n"
                     "게임하는 동안 KoPatch 를 켜 두세요. 처음 보는 문장도 바로 번역되어 저장됩니다.")
-        self._run_bg("한글로 게임 실행", job)
+        # 번역 준비가 진행 중이어도 게임은 켤 수 있다 (이미 번역된 문장으로 시작, 나머지는 실시간 번역)
+        p.settings = self._collect_settings()
+        self._log("── 한글로 게임 실행 ──")
+
+        def side():
+            try:
+                self.events.put(("log", "✔ " + job()))
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                self.events.put(("log", f"✖ 오류: {e}"))
+        threading.Thread(target=side, daemon=True).start()
 
     def unity_font_mode(self):
         p = self.project
@@ -619,6 +649,7 @@ class App(tk.Tk):
                         "키 확인", data)
                 elif kind in ("done", "error"):
                     self.busy = False
+                    self.stop_btn.configure(state="disabled")
                     self.status.configure(text="")
                     self._log(("✔ " if kind == "done" else "✖ 오류: ") + data)
                     (messagebox.showinfo if kind == "done" else messagebox.showerror)(
